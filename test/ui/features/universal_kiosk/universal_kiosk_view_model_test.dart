@@ -4,20 +4,24 @@ import 'package:kiosk/data/repositories/kiosk_settings_store.dart';
 import 'package:kiosk/domain/models/universal_kiosk_models.dart';
 import 'package:kiosk/ui/features/universal_kiosk/universal_kiosk_view_model.dart';
 
+import '../../../support/kiosk_harness.dart';
+
 void main() {
   group('UniversalKioskViewModel', () {
     late UniversalKioskViewModel viewModel;
 
-    setUp(() {
-      viewModel = UniversalKioskViewModel(
+    setUp(() async {
+      viewModel = testViewModel(
         repository: const LocalUniversalCatalogRepository(),
       );
+      await viewModel.initialize();
+      addTearDown(viewModel.dispose);
     });
 
     test(
       'opens the retail catalog and adds a selected item to the order',
       () async {
-        await viewModel.startMode(BusinessMode.retail);
+        await startTestMode(viewModel, BusinessMode.retail);
 
         expect(viewModel.screen, UniversalScreen.retailCatalog);
         expect(viewModel.products, isNotEmpty);
@@ -33,26 +37,19 @@ void main() {
       },
     );
 
-    test('adds a service booking with the selected date and time', () async {
-      await viewModel.startMode(BusinessMode.services);
-      viewModel.addAppointmentTime('14:30');
+    test('adds a service without a date or time', () async {
+      await startTestMode(viewModel, BusinessMode.services);
       viewModel.selectProduct(viewModel.products.first);
-      final date = UniversalKioskViewModel.dateValue(
-        UniversalKioskViewModel.malaysiaToday.add(const Duration(days: 1)),
-      );
-      viewModel.chooseBookingDate(date);
-      viewModel.chooseBookingTime('14:30');
-
       viewModel.confirmBooking();
-
-      expect(viewModel.screen, UniversalScreen.orderSummary);
-      expect(viewModel.cart.single.optionLabel, '$date · 14:30');
+      expect(viewModel.screen, UniversalScreen.serviceCatalog);
+      expect(viewModel.cart.single.isBooking, isFalse);
+      expect(viewModel.cart.single.appointmentTime, isNull);
     });
 
     test(
       'validates a numeric table number against the configured range',
       () async {
-        await viewModel.startMode(BusinessMode.food);
+        await startTestMode(viewModel, BusinessMode.food);
         await viewModel.chooseOrderType(OrderType.dineIn);
 
         expect(await viewModel.saveTableNumber('T01'), isFalse);
@@ -67,7 +64,7 @@ void main() {
     test(
       'keeps variant and add-on charges in an independently editable line',
       () async {
-        await viewModel.startMode(BusinessMode.food);
+        await startTestMode(viewModel, BusinessMode.food);
         await viewModel.chooseOrderType(OrderType.takeaway);
         final burger = viewModel.products.first;
         viewModel.selectProduct(burger);
@@ -85,14 +82,61 @@ void main() {
       },
     );
 
-    test('requires a time before a service booking can be confirmed', () async {
-      await viewModel.startMode(BusinessMode.services);
-      viewModel.selectProduct(viewModel.products.first);
-      viewModel.confirmBooking();
+    test(
+      'requires a hair-length option when the service has length pricing',
+      () async {
+        await startTestMode(viewModel, BusinessMode.services);
+        viewModel.selectProduct(
+          viewModel.products.firstWhere((item) => item.hasHairLengthPricing),
+        );
+        viewModel.confirmBooking();
 
-      expect(viewModel.cart, isEmpty);
-      expect(viewModel.screen, UniversalScreen.serviceBooking);
-    });
+        expect(viewModel.cart, isEmpty);
+        expect(viewModel.screen, UniversalScreen.serviceBooking);
+      },
+    );
+
+    test(
+      'AT-03 edit cancellation preserves the line and save returns to review',
+      () async {
+        await startTestMode(viewModel, BusinessMode.food);
+        await viewModel.chooseOrderType(OrderType.takeaway);
+        final burger = viewModel.products.first;
+        viewModel.selectProduct(burger);
+        viewModel.addSelectedProduct(
+          addOns: [burger.addOns.first],
+          remark: 'No onions',
+        );
+        expect(viewModel.totalMinor, 1790);
+        viewModel.openSummary();
+        final original = viewModel.cart.single;
+        viewModel.editLine(original);
+        viewModel.goBack();
+        expect(viewModel.screen, UniversalScreen.orderSummary);
+        expect(viewModel.cart.single, same(original));
+        expect(viewModel.cart.single.remark, 'No onions');
+        viewModel.editLine(original);
+        viewModel.addSelectedProduct(
+          quantity: 2,
+          addOns: [burger.addOns.first],
+          remark: 'Less sauce',
+        );
+        expect(viewModel.screen, UniversalScreen.orderSummary);
+        expect(viewModel.cart, hasLength(1));
+        expect(viewModel.totalMinor, 3580);
+        viewModel.startPayment();
+        viewModel.completePayment();
+        final reference = viewModel.reference;
+        viewModel.completePayment();
+        expect(viewModel.reference, reference);
+        viewModel.changeQuantity(viewModel.cart.single, 5);
+        expect(viewModel.totalMinor, 3580);
+        viewModel.goBack();
+        expect(viewModel.screen, UniversalScreen.welcome);
+        expect(viewModel.cart, isEmpty);
+        expect(viewModel.reference, isNull);
+      },
+    );
 
     test('keeps Admin Setup settings after activation', () async {
       viewModel.updateBusinessInformation(
@@ -111,21 +155,24 @@ void main() {
         receiptFooter: 'See you again.',
       );
 
-      await viewModel.activateKiosk();
+      await viewModel.activateKiosk(
+        pin: testStaffPin,
+        confirmPin: testStaffPin,
+      );
 
       expect(viewModel.isActivated, isTrue);
       expect(viewModel.profile.mode, BusinessMode.retail);
       expect(viewModel.profile.receiptEnabled, isFalse);
       expect(viewModel.welcomeHeading, 'Welcome to the studio');
-      expect(viewModel.screen, UniversalScreen.retailCatalog);
+      expect(viewModel.screen, UniversalScreen.welcome);
     });
 
     for (final mode in BusinessMode.values) {
       test(
-        'activation and restart open the saved ${mode.name} catalog',
+        'activation opens ${mode.name} and restart opens home without losing settings',
         () async {
           final store = MemoryKioskSettingsStore();
-          final vm = UniversalKioskViewModel(
+          final vm = testViewModel(
             repository: const LocalUniversalCatalogRepository(),
             settingsStore: store,
           );
@@ -140,63 +187,89 @@ void main() {
             priceMinor: 1200,
             durationMinutes: 30,
           );
-          vm.addAppointmentTime('14:30');
           vm.updateDisplaySettings(receiptEnabled: false);
-          await vm.activateKiosk();
+          await vm.activateKiosk(pin: testStaffPin, confirmPin: testStaffPin);
 
           final expectedScreen = switch (mode) {
             BusinessMode.food => UniversalScreen.foodCatalog,
             BusinessMode.retail => UniversalScreen.retailCatalog,
             BusinessMode.services => UniversalScreen.serviceCatalog,
           };
-          expect(vm.screen, expectedScreen);
+          expect(vm.screen, UniversalScreen.welcome);
           expect(vm.activeMode, mode);
           expect(store.value, isNotNull);
+          final savedSettings = store.value;
+          await openTestCatalog(vm);
 
-          final restarted = UniversalKioskViewModel(
+          if (mode == BusinessMode.services) {
+            vm.selectProduct(vm.products.first);
+            vm.chooseBookingTime('14:30');
+            vm.confirmBooking();
+          } else {
+            vm.selectProduct(vm.products.first);
+            vm.addSelectedProduct(quantity: 2);
+          }
+          expect(vm.cart, isNotEmpty);
+          await vm.startNewOrder();
+          expect(vm.screen, UniversalScreen.welcome);
+          expect(vm.activeMode, mode);
+          expect(vm.cart, isEmpty);
+          expect(vm.selectedProduct, isNull);
+
+          final restarted = testViewModel(
             repository: const LocalUniversalCatalogRepository(),
             settingsStore: store,
           );
           addTearDown(restarted.dispose);
           await restarted.initialize();
+          expect(restarted.screen, UniversalScreen.welcome);
+          expect(restarted.activeMode, mode);
+          expect(restarted.products, isEmpty);
+          expect(restarted.configuredMode, mode);
+          expect(restarted.isActivated, isTrue);
+          expect(
+            restarted
+                .catalogForMode(mode)
+                .any((item) => item.name == 'Custom item'),
+            isTrue,
+          );
+          expect(restarted.categories, contains('New category'));
+          expect(
+            restarted.appointmentTimes,
+            UniversalKioskViewModel.demoAppointmentTimes,
+          );
+          expect(restarted.receiptEnabled, isFalse);
+          expect(store.value, savedSettings);
+          await restarted.startMode(mode);
+          if (mode == BusinessMode.food) {
+            await restarted.chooseOrderType(OrderType.takeaway);
+          }
           expect(restarted.screen, expectedScreen);
           expect(
             restarted.products.any((item) => item.name == 'Custom item'),
             isTrue,
           );
-          expect(restarted.categories, contains('New category'));
-          expect(restarted.appointmentTimes, ['14:30']);
-          expect(restarted.receiptEnabled, isFalse);
-          await restarted.startNewOrder();
-          expect(restarted.screen, expectedScreen);
-          expect(restarted.cart, isEmpty);
+          expect(store.value, savedSettings);
         },
       );
     }
 
     test(
-      'admin times are unique, sorted and enforced for every service',
+      'new services preserve other categories and replace only their own category',
       () async {
-        expect(viewModel.appointmentTimes, isEmpty);
-        expect(viewModel.addAppointmentTime('14:30'), isTrue);
-        expect(viewModel.addAppointmentTime('10:00'), isTrue);
-        expect(viewModel.addAppointmentTime('25:00'), isFalse);
-        expect(viewModel.addAppointmentTime('14:30'), isFalse);
-        expect(viewModel.appointmentTimes, ['10:00', '14:30']);
-        await viewModel.startMode(BusinessMode.services);
+        await startTestMode(viewModel, BusinessMode.services);
+        expect(
+          viewModel.appointmentTimes,
+          UniversalKioskViewModel.demoAppointmentTimes,
+        );
         viewModel.selectProduct(viewModel.products.first);
-        viewModel.chooseBookingTime('11:00');
         viewModel.confirmBooking();
-        expect(viewModel.cart, isEmpty);
-        viewModel.chooseBookingTime('14:30');
-        viewModel.confirmBooking();
-        expect(viewModel.cart.single.appointmentTime, '14:30');
+        expect(viewModel.cart.single.appointmentTime, isNull);
         viewModel.selectProduct(viewModel.products.last);
-        expect(viewModel.bookingTime, isEmpty);
-        viewModel.chooseBookingTime('10:00');
+        expect(viewModel.cart.length, 1);
         viewModel.confirmBooking();
-        expect(viewModel.cart, hasLength(1));
-        expect(viewModel.cart.single.product, viewModel.products.last);
+        expect(viewModel.cart.length, 2);
+        expect(viewModel.cart.last.product, viewModel.products.last);
       },
     );
 
@@ -205,19 +278,30 @@ void main() {
       () async {
         await viewModel.beginAdminSetup();
         await viewModel.continueAdminMode();
-        await viewModel.activateKiosk();
-        final originalName = viewModel.products.first.name;
-        await viewModel.beginAdminSetup();
+        await viewModel.activateKiosk(
+          pin: testStaffPin,
+          confirmPin: testStaffPin,
+        );
+        final originalName = viewModel
+            .catalogForMode(BusinessMode.food)
+            .first
+            .name;
+        await openTestConfiguration(viewModel);
         await viewModel.continueAdminMode();
         final item = viewModel.catalogForMode(BusinessMode.food).first;
         viewModel.updateCatalogItem(item.copyWith(name: 'Unsaved rename'));
         viewModel.renameCategory('Burgers', 'Unsaved category');
-        viewModel.addAppointmentTime('16:00');
         viewModel.exitAdminSetup();
-        expect(viewModel.screen, UniversalScreen.foodCatalog);
-        expect(viewModel.products.first.name, originalName);
+        expect(viewModel.screen, UniversalScreen.welcome);
+        expect(
+          viewModel.catalogForMode(BusinessMode.food).first.name,
+          originalName,
+        );
         expect(viewModel.categories, contains('Burgers'));
-        expect(viewModel.appointmentTimes, isEmpty);
+        expect(
+          viewModel.appointmentTimes,
+          UniversalKioskViewModel.demoAppointmentTimes,
+        );
       },
     );
 

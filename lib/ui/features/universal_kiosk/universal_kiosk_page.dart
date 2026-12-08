@@ -1,32 +1,107 @@
+import 'package:barcode_widget/barcode_widget.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../domain/models/universal_kiosk_models.dart';
+import '../../../domain/models/checkout_receipt.dart';
+import '../../../domain/models/salon_reference.dart';
 import '../../core/money.dart';
+import '../../core/kiosk_reach_layout.dart';
 import '../../core/universal_brand.dart';
 import 'universal_kiosk_view_model.dart';
+import 'staff_pin_prompt.dart';
+import 'kiosk_welcome.dart';
+import 'staff_settings.dart';
+import 'kiosk_receipt.dart';
+import 'salon_reference_widgets.dart';
+import 'food_demo_images.dart';
+import 'retail_self_checkout.dart';
+import '../../../domain/models/retail_barcode.dart';
+import '../../../domain/models/retail_demo_items.dart';
 
 class UniversalKioskPage extends StatelessWidget {
-  const UniversalKioskPage({super.key, required this.viewModel});
+  const UniversalKioskPage({
+    super.key,
+    required this.viewModel,
+    this.onOpenMainPage,
+  });
 
   final UniversalKioskViewModel viewModel;
+  final VoidCallback? onOpenMainPage;
 
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: viewModel,
     builder: (context, _) {
       final screen = viewModel.screen;
-      return LayoutBuilder(
-        builder: (context, constraints) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(size: constraints.biggest),
-          child: Scaffold(
-            body: SafeArea(
-              child: screen == UniversalScreen.welcome
-                  ? _WelcomeScreen(viewModel: viewModel)
-                  : _KioskShell(
-                      viewModel: viewModel,
-                      child: _screenFor(screen),
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) {
+            if (viewModel.isStaffWorkspace &&
+                viewModel.screen == UniversalScreen.staffSettings) {
+              requestStaffExit(context, viewModel);
+            } else if (viewModel.isStaffWorkspace &&
+                viewModel.hasPendingFormEdits) {
+              requestStaffHome(context, viewModel);
+            } else {
+              viewModel.goBack();
+            }
+          }
+        },
+        child: LayoutBuilder(
+          builder: (context, constraints) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(size: constraints.biggest),
+            child: Stack(
+              children: [
+                Scaffold(
+                  body: SafeArea(
+                    child: screen == UniversalScreen.recovery
+                        ? _RecoveryScreen(viewModel: viewModel)
+                        : screen == UniversalScreen.welcome
+                        ? _WelcomeScreen(
+                            viewModel: viewModel,
+                            onOpenMainPage: onOpenMainPage,
+                          )
+                        : viewModel.isStaffWorkspace
+                        ? StaffSettingsWorkspace(
+                            viewModel: viewModel,
+                            keyboardVisible:
+                                MediaQuery.viewInsetsOf(context).bottom > 0,
+                            child: _screenFor(screen),
+                          )
+                        : _KioskShell(
+                            viewModel: viewModel,
+                            keyboardVisible:
+                                MediaQuery.viewInsetsOf(context).bottom > 0,
+                            child: _screenFor(screen),
+                          ),
+                  ),
+                ),
+                if (viewModel.staffPromptVisible) ...[
+                  ModalBarrier(
+                    color: UniversalColors.dialogBarrier,
+                    dismissible: true,
+                    onDismiss: viewModel.cancelStaffAccess,
+                  ),
+                  Center(
+                    child: StaffPinPrompt(
+                      onSubmit: (pin) async {
+                        if (viewModel.mainPageAccessRequested) {
+                          final verified = await viewModel.unlockMainPage(pin);
+                          if (verified) onOpenMainPage?.call();
+                        } else {
+                          await viewModel.unlockStaff(pin);
+                        }
+                      },
+                      returnToMainPage: viewModel.mainPageAccessRequested,
+                      onCancel: viewModel.cancelStaffAccess,
+                      busy: viewModel.isUnlocking,
+                      error: viewModel.staffError,
                     ),
+                  ),
+                ],
+              ],
             ),
           ),
         ),
@@ -37,8 +112,23 @@ class UniversalKioskPage extends StatelessWidget {
   Widget _screenFor(UniversalScreen screen) => switch (screen) {
     UniversalScreen.foodOrderType => _OrderTypeScreen(viewModel: viewModel),
     UniversalScreen.foodTable => _TableNumberScreen(viewModel: viewModel),
+    UniversalScreen.retailCatalog => RetailSelfCheckout(
+      demoActive: viewModel.retailDemoActive,
+      onStartDemo: viewModel.startRetailDemo,
+      lines: viewModel.retailMerchandise,
+      paperBagSelected: viewModel.retailPaperBagSelected,
+      onPaperBagChanged: viewModel.setRetailPaperBag,
+      totalMinor: viewModel.totalMinor,
+      includesCharges:
+          viewModel.amounts.taxMinor > 0 || viewModel.amounts.serviceMinor > 0,
+      onScan: viewModel.scanRetailItem,
+      lookup: viewModel.lookupRetailBarcode,
+      onQuantity: viewModel.changeQuantity,
+      onRemove: viewModel.removeLine,
+      onEdit: viewModel.editLine,
+      onCheckout: viewModel.openSummary,
+    ),
     UniversalScreen.foodCatalog ||
-    UniversalScreen.retailCatalog ||
     UniversalScreen.serviceCatalog => _CatalogScreen(viewModel: viewModel),
     UniversalScreen.productDetail => _ProductDetailScreen(viewModel: viewModel),
     UniversalScreen.orderSummary => _OrderSummaryScreen(viewModel: viewModel),
@@ -57,100 +147,152 @@ class UniversalKioskPage extends StatelessWidget {
     UniversalScreen.adminCatalog => _AdminCatalogScreen(viewModel: viewModel),
     UniversalScreen.adminDisplay => _DisplayReceiptScreen(viewModel: viewModel),
     UniversalScreen.adminReview => _ReviewActivateScreen(viewModel: viewModel),
-    UniversalScreen.welcome => const SizedBox.shrink(),
+    UniversalScreen.staffSettings => StaffSettingsHome(viewModel: viewModel),
+    UniversalScreen.staffPrinter => PrinterSettingsScreen(viewModel: viewModel),
+    UniversalScreen.staffConnection => ConnectionSettingsScreen(
+      viewModel: viewModel,
+    ),
+    UniversalScreen.staffDevice => DeviceDiagnosticsScreen(
+      viewModel: viewModel,
+    ),
+    UniversalScreen.staffCustomerDisplay ||
+    UniversalScreen.staffOrderDisplay ||
+    UniversalScreen.staffPermissions ||
+    UniversalScreen.staffReceiptQueue ||
+    UniversalScreen.staffSystemConfig => ReferenceStaffSettingsScreen(
+      viewModel: viewModel,
+      screen: screen,
+    ),
+    UniversalScreen.welcome ||
+    UniversalScreen.recovery => const SizedBox.shrink(),
   };
 }
 
 class _KioskShell extends StatelessWidget {
-  const _KioskShell({required this.viewModel, required this.child});
+  const _KioskShell({
+    required this.viewModel,
+    required this.child,
+    required this.keyboardVisible,
+  });
   final UniversalKioskViewModel viewModel;
   final Widget child;
+  final bool keyboardVisible;
 
   @override
   Widget build(BuildContext context) => Column(
     children: [
       _TopBar(viewModel: viewModel),
       Expanded(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(
-              maxWidth: UniversalLayout.frameWidth,
-            ),
-            child: Padding(
-              padding: EdgeInsets.all(UniversalLayout.of(context).pageInset),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final admin = viewModel.isAdmin;
-                  final hasCategories =
-                      !admin &&
-                      [
-                        UniversalScreen.foodCatalog,
-                        UniversalScreen.retailCatalog,
-                        UniversalScreen.serviceCatalog,
-                        UniversalScreen.productDetail,
-                        UniversalScreen.serviceBooking,
-                        UniversalScreen.orderSummary,
-                        UniversalScreen.payment,
-                      ].contains(viewModel.screen);
-                  final wide = UniversalLayout.of(context).isTablet;
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (!admin) ...[
-                        _Progress(
-                          steps: const [
-                            'Browse',
-                            'Review',
-                            'Payment',
-                            'Complete',
-                          ],
-                          active: switch (viewModel.screen) {
-                            UniversalScreen.orderSummary => 1,
-                            UniversalScreen.payment => 2,
-                            UniversalScreen.success => 3,
-                            _ => 0,
-                          },
-                        ),
-                        const SizedBox(height: 22),
-                      ],
-                      if (!wide && admin) ...[
-                        _AdminSteps(viewModel: viewModel, horizontal: true),
-                        const SizedBox(height: 16),
-                      ],
-                      if (!wide && hasCategories) ...[
-                        _CategoryRail(viewModel: viewModel, horizontal: true),
-                        const SizedBox(height: 16),
-                      ],
-                      Expanded(
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (wide && (admin || hasCategories)) ...[
-                              SizedBox(
-                                width: admin
-                                    ? UniversalLayout.adminSidebarWidth
-                                    : UniversalLayout.customerSidebarWidth,
-                                child: SingleChildScrollView(
+        child: KioskReachStage(
+          keyboardVisible: keyboardVisible,
+          enableBanner:
+              viewModel.isAdmin || viewModel.activeMode != BusinessMode.retail,
+          title: viewModel.isAdmin
+              ? 'Make this kiosk yours.'
+              : switch (viewModel.activeMode ?? BusinessMode.food) {
+                  BusinessMode.food => 'Something good starts here.',
+                  BusinessMode.retail => 'Find your next favourite.',
+                  BusinessMode.services => 'Create your next look.',
+                },
+          description: viewModel.isAdmin
+              ? 'Prepare your business, catalog and customer experience.'
+              : 'Take your time. Your selection is just below.',
+          image: viewModel.isAdmin
+              ? Image.asset(
+                  'assets/images/universal-kiosk-hero.png',
+                  fit: BoxFit.cover,
+                )
+              : WelcomeReferencePhoto(
+                  asset: KioskWelcomeContent.forMode(
+                    viewModel.activeMode ?? BusinessMode.food,
+                  ).imageAsset,
+                ),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                maxWidth: UniversalLayout.frameWidth,
+              ),
+              child: Padding(
+                padding: EdgeInsets.all(UniversalLayout.of(context).pageInset),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final admin = viewModel.isAdmin;
+                    final hasCategories =
+                        !admin &&
+                        viewModel.activeMode != BusinessMode.retail &&
+                        [
+                          UniversalScreen.foodCatalog,
+                          UniversalScreen.retailCatalog,
+                          UniversalScreen.serviceCatalog,
+                          UniversalScreen.productDetail,
+                          UniversalScreen.serviceBooking,
+                        ].contains(viewModel.screen);
+                    final wide = UniversalLayout.of(context).isTablet;
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (!admin) ...[
+                          _Progress(
+                            steps: [
+                              viewModel.activeMode == BusinessMode.retail
+                                  ? 'Scan items'
+                                  : 'Browse',
+                              'Review',
+                              'Payment',
+                              'Complete',
+                            ],
+                            active: switch (viewModel.screen) {
+                              UniversalScreen.orderSummary => 1,
+                              UniversalScreen.payment => 2,
+                              UniversalScreen.success => 3,
+                              _ => 0,
+                            },
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+                        if (!wide && admin) ...[
+                          _AdminSteps(viewModel: viewModel, horizontal: true),
+                          const SizedBox(height: 16),
+                        ],
+                        if (!wide && hasCategories) ...[
+                          _CategoryRail(viewModel: viewModel, horizontal: true),
+                          const SizedBox(height: 16),
+                        ],
+                        Expanded(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (wide && (admin || hasCategories)) ...[
+                                SizedBox(
+                                  width: admin
+                                      ? UniversalLayout.adminSidebarWidth
+                                      : UniversalLayout.customerSidebarWidth,
                                   child: admin
-                                      ? _AdminSteps(viewModel: viewModel)
+                                      ? SingleChildScrollView(
+                                          child: _AdminSteps(
+                                            viewModel: viewModel,
+                                          ),
+                                        )
                                       : _CategoryRail(viewModel: viewModel),
                                 ),
-                              ),
-                              const SizedBox(width: UniversalLayout.sidebarGap),
+                                const SizedBox(
+                                  width: UniversalLayout.sidebarGap,
+                                ),
+                              ],
+                              Expanded(child: child),
                             ],
-                            Expanded(child: child),
-                          ],
+                          ),
                         ),
-                      ),
-                    ],
-                  );
-                },
+                      ],
+                    );
+                  },
+                ),
               ),
             ),
           ),
         ),
       ),
-      const _Footer(),
+      _Footer(practice: viewModel.retailDemoActive),
     ],
   );
 }
@@ -162,13 +304,18 @@ class _TopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final layout = UniversalLayout.of(context);
-    // Collapse labels, never the touch targets, when the header is constrained.
     final compact =
         !layout.isTablet || MediaQuery.textScalerOf(context).scale(1) > 1.2;
-    final cartLabel =
-        '${viewModel.activeMode == BusinessMode.services ? 'Booking' : 'Cart'} ${viewModel.itemCount}';
-    final adminLabel = viewModel.isAdmin ? 'Exit setup' : 'Admin setup';
+    final showCart =
+        !viewModel.isAdmin &&
+        viewModel.activeMode != null &&
+        viewModel.screen != UniversalScreen.welcome &&
+        viewModel.screen != UniversalScreen.success &&
+        viewModel.screen != UniversalScreen.recovery;
+    final booking = viewModel.activeMode == BusinessMode.services;
+    final cartLabel = '${booking ? 'Services' : 'Cart'} ${viewModel.itemCount}';
     return Container(
+      key: const Key('kioskTopBar'),
       decoration: const BoxDecoration(
         color: Colors.white,
         border: Border(bottom: BorderSide(color: UniversalColors.line)),
@@ -185,83 +332,84 @@ class _TopBar extends StatelessWidget {
               child: Row(
                 children: [
                   InkWell(
-                    onTap: viewModel.isAdmin
-                        ? viewModel.exitAdminSetup
-                        : viewModel.startNewOrder,
+                    key: const Key('welcomeLogoGesture'),
+                    onTap: viewModel.isAdmin ? null : viewModel.startNewOrder,
+                    onLongPress: viewModel.screen == UniversalScreen.welcome
+                        ? viewModel.requestStaffAccess
+                        : null,
                     child: const SizedBox(
                       height: 48,
                       child: UniversalLogo(compact: true),
                     ),
                   ),
-                  const Spacer(),
-                  if (!viewModel.isAdmin && viewModel.activeMode != null) ...[
-                    if (layout.width > 900 && !compact) ...[
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: UniversalColors.orangeSoft,
-                          borderRadius: BorderRadius.circular(24),
-                        ),
-                        child: Text(
-                          viewModel.activeMode!.label,
-                          style: const TextStyle(
-                            color: UniversalColors.orangeDark,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                    ],
-                    if (viewModel.screen != UniversalScreen.success) ...[
-                      if (compact)
-                        IconButton(
-                          tooltip: cartLabel,
-                          onPressed: viewModel.openSummary,
-                          icon: Badge(
-                            isLabelVisible: viewModel.itemCount > 0,
-                            label: Text('${viewModel.itemCount}'),
-                            child: Icon(
-                              viewModel.activeMode == BusinessMode.services
-                                  ? Icons.calendar_month_outlined
-                                  : Icons.shopping_bag_outlined,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Wrap(
+                      key: const Key('kioskHeaderActions'),
+                      alignment: WrapAlignment.end,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 12,
+                      runSpacing: 8,
+                      children: [
+                        if (!compact && viewModel.isActivated) ...[
+                          Text(
+                            key: const Key('kioskModeLabel'),
+                            viewModel.isAdmin
+                                ? 'Staff Settings'
+                                : viewModel.configuredMode.label,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: UniversalColors.orangeDark,
                             ),
                           ),
-                        )
-                      else
-                        SecondaryActionButton(
-                          label: cartLabel,
-                          icon: Icons.shopping_bag_outlined,
-                          onPressed: viewModel.openSummary,
-                        ),
-                      const SizedBox(width: 8),
-                    ],
-                  ],
-                  if (compact)
-                    IconButton(
-                      tooltip: adminLabel,
-                      icon: Icon(
-                        viewModel.isAdmin
-                            ? Icons.close
-                            : Icons.settings_outlined,
-                      ),
-                      onPressed: viewModel.isAdmin
-                          ? viewModel.exitAdminSetup
-                          : viewModel.beginAdminSetup,
-                    )
-                  else
-                    SecondaryActionButton(
-                      label: adminLabel,
-                      icon: viewModel.isAdmin
-                          ? Icons.close
-                          : Icons.settings_outlined,
-                      onPressed: viewModel.isAdmin
-                          ? viewModel.exitAdminSetup
-                          : viewModel.beginAdminSetup,
+                        ],
+                        if (showCart)
+                          if (compact)
+                            IconButton(
+                              key: const Key('kioskCartButton'),
+                              tooltip: cartLabel,
+                              onPressed: viewModel.openSummary,
+                              icon: Badge(
+                                isLabelVisible: viewModel.itemCount > 0,
+                                label: Text('${viewModel.itemCount}'),
+                                child: Icon(
+                                  booking
+                                      ? Icons.content_cut_outlined
+                                      : Icons.shopping_bag_outlined,
+                                ),
+                              ),
+                            )
+                          else
+                            SecondaryActionButton(
+                              key: const Key('kioskCartButton'),
+                              label: cartLabel,
+                              icon: booking
+                                  ? Icons.content_cut_outlined
+                                  : Icons.shopping_bag_outlined,
+                              onPressed: viewModel.openSummary,
+                            ),
+                        if (viewModel.isAdmin && viewModel.isActivated)
+                          if (compact)
+                            IconButton(
+                              tooltip: 'Return to kiosk',
+                              icon: const Icon(Icons.logout),
+                              onPressed: viewModel.isSaving
+                                  ? null
+                                  : viewModel.exitAdminSetup,
+                            )
+                          else
+                            SecondaryActionButton(
+                              key: const Key('returnToKioskButton'),
+                              label: 'Return to kiosk',
+                              icon: Icons.logout,
+                              onPressed: viewModel.isSaving
+                                  ? null
+                                  : viewModel.exitAdminSetup,
+                            ),
+                      ],
                     ),
+                  ),
                 ],
               ),
             ),
@@ -359,11 +507,11 @@ class _AdminSteps extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Padding(
-            padding: EdgeInsets.all(8),
+          Padding(
+            padding: const EdgeInsets.all(8),
             child: Text(
-              'ADMIN SETUP',
-              style: TextStyle(
+              viewModel.isActivated ? 'STAFF SETTINGS' : 'DEVICE SETUP',
+              style: const TextStyle(
                 color: UniversalColors.orange,
                 letterSpacing: 1.5,
                 fontWeight: FontWeight.w800,
@@ -379,7 +527,8 @@ class _AdminSteps extends StatelessWidget {
 }
 
 class _Footer extends StatelessWidget {
-  const _Footer();
+  const _Footer({this.practice = false});
+  final bool practice;
   @override
   Widget build(BuildContext context) => Padding(
     padding: EdgeInsets.symmetric(
@@ -389,9 +538,9 @@ class _Footer extends StatelessWidget {
     child: Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: UniversalLayout.frameWidth),
-        child: const Row(
+        child: Row(
           children: [
-            Text(
+            const Text(
               'MYSZTECH',
               style: TextStyle(
                 fontSize: 12,
@@ -399,12 +548,17 @@ class _Footer extends StatelessWidget {
                 fontWeight: FontWeight.w700,
               ),
             ),
-            SizedBox(width: 12),
+            const SizedBox(width: 12),
             Expanded(
               child: Text(
-                'Demo · Pay at Counter',
+                practice
+                    ? 'Practice checkout · Sample items only'
+                    : 'Local demo checkout',
                 textAlign: TextAlign.end,
-                style: TextStyle(fontSize: 12, color: UniversalColors.muted),
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: UniversalColors.muted,
+                ),
               ),
             ),
           ],
@@ -415,272 +569,23 @@ class _Footer extends StatelessWidget {
 }
 
 class _WelcomeScreen extends StatelessWidget {
-  const _WelcomeScreen({required this.viewModel});
+  const _WelcomeScreen({required this.viewModel, this.onOpenMainPage});
 
   final UniversalKioskViewModel viewModel;
+  final VoidCallback? onOpenMainPage;
 
   @override
-  Widget build(BuildContext context) {
-    final layout = UniversalLayout.of(context);
-    return Column(
-      children: [
-        _TopBar(viewModel: viewModel),
-        Expanded(
-          child: SingleChildScrollView(
-            padding: EdgeInsets.all(layout.pageInset),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: layout.contentMaxWidth),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _WelcomeHero(viewModel: viewModel),
-                    const SizedBox(height: 28),
-                    const Text(
-                      'Explore a business mode',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    _ModeCards(viewModel: viewModel),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-        const _Footer(),
-      ],
-    );
-  }
-}
-
-class _WelcomeHero extends StatelessWidget {
-  const _WelcomeHero({required this.viewModel});
-
-  final UniversalKioskViewModel viewModel;
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final split = constraints.maxWidth >= 700;
-      final copy = Expanded(
-        flex: split ? 9 : 0,
-        child: Padding(
-          padding: EdgeInsets.all(UniversalLayout.of(context).panelInset),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'SELF-SERVICE KIOSK',
-                style: TextStyle(
-                  color: UniversalColors.orange,
-                  fontWeight: FontWeight.w900,
-                  fontSize: 14,
-                  letterSpacing: 1.2,
-                ),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                viewModel.isActivated
-                    ? viewModel.welcomeHeading
-                    : 'Welcome to\nMYSZTECH.',
-                style: Theme.of(context).textTheme.headlineLarge?.copyWith(
-                  fontSize: (constraints.maxWidth * (split ? .06 : .10)).clamp(
-                    split ? 45.6 : 42.4,
-                    split ? 82.4 : 62.4,
-                  ),
-                  height: .99,
-                  fontVariations: const [FontVariation('wght', 820)],
-                ),
-              ),
-              const SizedBox(height: 15),
-              const Text(
-                'Order food, shop products or book a service.\nStart here, then pay at the counter.',
-                style: TextStyle(
-                  fontSize: 16,
-                  height: 1.5,
-                  color: UniversalColors.muted,
-                ),
-              ),
-              const SizedBox(height: 26),
-              PrimaryActionButton(
-                key: const Key('getStartedButton'),
-                label: 'Get started',
-                hero: true,
-                icon: Icons.point_of_sale_outlined,
-                onPressed: () => viewModel.startMode(
-                  viewModel.isActivated
-                      ? viewModel.configuredMode
-                      : BusinessMode.food,
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-      final image = Expanded(
-        flex: split ? 11 : 0,
-        child: ClipRRect(
-          borderRadius: split
-              ? const BorderRadius.horizontal(right: Radius.circular(18))
-              : const BorderRadius.vertical(bottom: Radius.circular(18)),
-          child: AspectRatio(
-            aspectRatio: split ? 1.15 : 1.65,
-            child: Image.asset(
-              'assets/images/universal-kiosk-hero.png',
-              fit: BoxFit.cover,
-            ),
-          ),
-        ),
-      );
-      return Container(
-        decoration: BoxDecoration(
-          color: const Color(0xFFFFFBF7),
-          border: Border.all(color: UniversalColors.line),
-          borderRadius: BorderRadius.circular(18),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: split
-            ? Row(children: [copy, image])
-            : Column(children: [copy, image]),
-      );
-    },
-  );
-}
-
-class _ModeCards extends StatelessWidget {
-  const _ModeCards({required this.viewModel});
-
-  final UniversalKioskViewModel viewModel;
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final columns = constraints.maxWidth >= 760 ? 3 : 1;
-      final cards = [
-        _ModeCard(
-          icon: Icons.restaurant_outlined,
-          iconColor: UniversalColors.foodIcon,
-          iconSurface: UniversalColors.foodSurface,
-          title: 'Food & Beverage',
-          description: 'Cafés, restaurants and takeaway counters.',
-          onTap: () => viewModel.startMode(BusinessMode.food),
-        ),
-        _ModeCard(
-          icon: Icons.shopping_bag_outlined,
-          iconColor: UniversalColors.retailIcon,
-          iconSurface: UniversalColors.retailSurface,
-          title: 'Retail',
-          description: 'Boutiques, shops and product counters.',
-          onTap: () => viewModel.startMode(BusinessMode.retail),
-        ),
-        _ModeCard(
-          icon: Icons.calendar_month_outlined,
-          iconColor: UniversalColors.servicesIcon,
-          iconSurface: UniversalColors.servicesSurface,
-          title: 'Services',
-          description: 'Salons, studios and appointment desks.',
-          onTap: () => viewModel.startMode(BusinessMode.services),
-        ),
-      ];
-      if (columns == 1) {
-        return Column(
-          children: [
-            for (final card in cards) ...[card, const SizedBox(height: 10)],
-          ],
-        );
-      }
-      return Row(
-        children: [
-          for (final card in cards) ...[
-            Expanded(child: card),
-            if (card != cards.last) const SizedBox(width: 14),
-          ],
-        ],
-      );
-    },
-  );
-}
-
-class _ModeCard extends StatelessWidget {
-  const _ModeCard({
-    required this.icon,
-    required this.iconColor,
-    required this.iconSurface,
-    required this.title,
-    required this.description,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final Color iconColor;
-  final Color iconSurface;
-  final String title;
-  final String description;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => Material(
-    color: Colors.white,
-    borderRadius: BorderRadius.circular(14),
-    child: InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(14),
-      child: Container(
-        constraints: const BoxConstraints(minHeight: 106),
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          border: Border.all(color: UniversalColors.line),
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(
-                color: iconSurface,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Icon(icon, color: iconColor),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    description,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      color: UniversalColors.muted,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const Icon(
-              Icons.arrow_forward,
-              color: UniversalColors.muted,
-              size: 18,
-            ),
-          ],
-        ),
-      ),
-    ),
+  Widget build(BuildContext context) => KioskWelcome(
+    mode: viewModel.configuredMode,
+    comingSoon: !viewModel.isModeAvailable(viewModel.configuredMode),
+    headingOverride: viewModel.welcomeHeading == 'Welcome to MYSZTECH'
+        ? null
+        : viewModel.welcomeHeading,
+    onStart: () => viewModel.startMode(viewModel.configuredMode),
+    onStaffAccess: viewModel.requestStaffAccess,
+    onMainPageAccess: onOpenMainPage == null
+        ? null
+        : () => viewModel.requestStaffAccess(returnToMainPage: true),
   );
 }
 
@@ -691,53 +596,87 @@ class _OrderTypeScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => _CenteredFlow(
-    child: SingleChildScrollView(
-      child: _Panel(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const SectionHeading(
-              title: 'Choose your order type',
-              subtitle: 'How would you like to enjoy your order?',
-            ),
-            const SizedBox(height: 24),
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final sideBySide = constraints.maxWidth > 540;
-                final cards = [
-                  _ChoiceCard(
-                    icon: Icons.restaurant_outlined,
-                    title: 'Dine-in',
-                    detail: 'Enjoy your meal here.',
-                    onTap: () => viewModel.chooseOrderType(OrderType.dineIn),
+    maxWidth: 760,
+    child: LayoutBuilder(
+      builder: (context, viewport) {
+        final textScale = MediaQuery.textScalerOf(context).scale(1);
+        final availableHeight = viewport.hasBoundedHeight
+            ? viewport.maxHeight
+            : 520.0;
+        final sideBySide = viewport.maxWidth >= 340 && textScale <= 1.25;
+        final cardHeight =
+            (sideBySide ? (availableHeight * .48).clamp(260.0, 440.0) : 260.0) +
+            ((textScale - 1).clamp(0, 1) * 180);
+        final cards = [
+          _ChoiceCard(
+            key: const Key('orderTypeCard-dineIn'),
+            illustrationKey: const Key('orderTypeIllustration-dineIn'),
+            icon: Icons.restaurant_outlined,
+            title: 'Dine-in',
+            detail: 'Enjoy your meal here.',
+            height: cardHeight,
+            onTap: () => viewModel.chooseOrderType(OrderType.dineIn),
+          ),
+          _ChoiceCard(
+            key: const Key('orderTypeCard-takeaway'),
+            illustrationKey: const Key('orderTypeIllustration-takeaway'),
+            icon: Icons.shopping_bag_outlined,
+            title: 'Takeaway',
+            detail: 'Take your meal with you.',
+            height: cardHeight,
+            onTap: () => viewModel.chooseOrderType(OrderType.takeaway),
+          ),
+        ];
+        return SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: availableHeight),
+            child: Center(
+              child: KeyedSubtree(
+                key: const Key('orderTypePanel'),
+                child: _Panel(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        'Where would you like to eat?',
+                        textAlign: TextAlign.center,
+                        style: UniversalType.sectionHeading.copyWith(
+                          fontSize: 24,
+                        ),
+                      ),
+                      const SizedBox(height: 7),
+                      const Text(
+                        'Choose how you would like to enjoy your order.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: UniversalColors.muted,
+                          fontSize: 15,
+                        ),
+                      ),
+                      const SizedBox(height: 22),
+                      if (sideBySide)
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(child: cards[0]),
+                            const SizedBox(width: 12),
+                            Expanded(child: cards[1]),
+                          ],
+                        )
+                      else ...[
+                        cards[0],
+                        const SizedBox(height: 12),
+                        cards[1],
+                      ],
+                    ],
                   ),
-                  _ChoiceCard(
-                    icon: Icons.shopping_bag_outlined,
-                    title: 'Takeaway',
-                    detail: 'Take your order to go.',
-                    onTap: () => viewModel.chooseOrderType(OrderType.takeaway),
-                  ),
-                ];
-                return sideBySide
-                    ? Row(
-                        children: [
-                          Expanded(child: cards[0]),
-                          const SizedBox(width: 14),
-                          Expanded(child: cards[1]),
-                        ],
-                      )
-                    : Column(
-                        children: [
-                          cards[0],
-                          const SizedBox(height: 12),
-                          cards[1],
-                        ],
-                      );
-              },
+                ),
+              ),
             ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     ),
   );
 }
@@ -769,76 +708,139 @@ class _TableNumberScreenState extends State<_TableNumberScreen> {
 
   @override
   Widget build(BuildContext context) => _CenteredFlow(
-    child: SingleChildScrollView(
-      child: _Panel(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const SectionHeading(
-              title: 'Enter your table number',
-              subtitle: 'Look for the number on your table card.',
-            ),
-            const SizedBox(height: 22),
-            TextField(
-              key: const Key('tableNumberField'),
-              controller: _controller,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              onChanged: (_) => setState(() => _error = null),
-              decoration: InputDecoration(
-                hintText: 'Enter 1 to ${widget.viewModel.maxTableNumber}',
-                prefixIcon: Icon(Icons.table_restaurant_outlined),
-                errorText: _error,
+    maxWidth: 760,
+    child: LayoutBuilder(
+      builder: (context, viewport) => SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            minHeight: viewport.hasBoundedHeight ? viewport.maxHeight : 0,
+          ),
+          child: Center(
+            child: KeyedSubtree(
+              key: const Key('tableNumberPanel'),
+              child: _Panel(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Container(
+                      key: const Key('tableNumberIllustration'),
+                      padding: const EdgeInsets.symmetric(vertical: 20),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF4EAE0),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: const Center(
+                        child: CircleAvatar(
+                          radius: 30,
+                          backgroundColor: Colors.white,
+                          child: Icon(
+                            Icons.restaurant_outlined,
+                            color: UniversalColors.orangeDark,
+                            size: 30,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    Text(
+                      'Enter your table number',
+                      textAlign: TextAlign.center,
+                      style: UniversalType.sectionHeading.copyWith(
+                        fontSize: 24,
+                      ),
+                    ),
+                    const SizedBox(height: 7),
+                    const Text(
+                      'Look for the number on your table card.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: UniversalColors.muted,
+                        fontSize: 15,
+                      ),
+                    ),
+                    const SizedBox(height: 22),
+                    TextField(
+                      style: UniversalType.input,
+                      key: const Key('tableNumberField'),
+                      controller: _controller,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                        LengthLimitingTextInputFormatter(
+                          widget.viewModel.maxTableNumberDigits,
+                          maxLengthEnforcement: MaxLengthEnforcement.enforced,
+                        ),
+                      ],
+                      onChanged: (value) => setState(() {
+                        _error =
+                            value.isEmpty ||
+                                widget.viewModel.isValidTableNumber(value)
+                            ? null
+                            : 'Enter a number from 1 to ${widget.viewModel.maxTableNumber}.';
+                      }),
+                      decoration: InputDecoration(
+                        hintText:
+                            'Enter 1 to ${widget.viewModel.maxTableNumber}',
+                        prefixIcon: Icon(Icons.table_restaurant_outlined),
+                        errorText: _error,
+                      ),
+                    ),
+                    const SizedBox(height: 15),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final table in [1, 2, 3, 4, 5])
+                          if (table <= widget.viewModel.maxTableNumber)
+                            ChoiceChip(
+                              label: Text('$table'),
+                              selected: _controller.text == '$table',
+                              onSelected: (_) => setState(() {
+                                _controller.text = '$table';
+                                _error = null;
+                              }),
+                            ),
+                      ],
+                    ),
+                    const SizedBox(height: 26),
+                    Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        SecondaryActionButton(
+                          label: 'Back',
+                          onPressed: widget.viewModel.goBack,
+                          icon: Icons.arrow_back,
+                        ),
+                        const SizedBox(width: 10),
+                        PrimaryActionButton(
+                          key: const Key('tableContinueButton'),
+                          label: 'Continue',
+                          onPressed:
+                              !widget.viewModel.isValidTableNumber(
+                                _controller.text,
+                              )
+                              ? null
+                              : () async {
+                                  final saved = await widget.viewModel
+                                      .saveTableNumber(_controller.text);
+                                  if (!saved && mounted) {
+                                    setState(() {
+                                      _error =
+                                          'Enter a number from 1 to ${widget.viewModel.maxTableNumber}.';
+                                    });
+                                  }
+                                },
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
-            const SizedBox(height: 15),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final table in [1, 2, 3, 4, 5])
-                  ChoiceChip(
-                    label: Text('$table'),
-                    selected: _controller.text == '$table',
-                    onSelected: (_) => setState(() {
-                      _controller.text = '$table';
-                      _error = null;
-                    }),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 26),
-            Wrap(
-              alignment: WrapAlignment.end,
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                SecondaryActionButton(
-                  label: 'Back',
-                  onPressed: widget.viewModel.goBack,
-                  icon: Icons.arrow_back,
-                ),
-                const SizedBox(width: 10),
-                PrimaryActionButton(
-                  key: const Key('tableContinueButton'),
-                  label: 'Continue',
-                  onPressed: _controller.text.trim().isEmpty
-                      ? null
-                      : () async {
-                          final saved = await widget.viewModel.saveTableNumber(
-                            _controller.text,
-                          );
-                          if (!saved && mounted) {
-                            setState(() {
-                              _error =
-                                  'Enter a number from 1 to ${widget.viewModel.maxTableNumber}.';
-                            });
-                          }
-                        },
-                ),
-              ],
-            ),
-          ],
+          ),
         ),
       ),
     ),
@@ -849,6 +851,15 @@ IconData _categoryIcon(String category, BusinessMode? mode) {
   final name = category.toLowerCase();
   if (name == 'all') return Icons.grid_view_outlined;
   if (name.contains('burger')) return Icons.lunch_dining_outlined;
+  if (name.contains('pizza')) return Icons.local_pizza_outlined;
+  if (name.contains('pasta')) return Icons.ramen_dining_outlined;
+  if (name.contains('breakfast')) return Icons.free_breakfast_outlined;
+  if (name.contains('ice cream') || name.contains('dessert')) {
+    return Icons.icecream_outlined;
+  }
+  if (name.contains('chicken')) return Icons.set_meal_outlined;
+  if (name.contains('rice')) return Icons.rice_bowl_outlined;
+  if (name.contains('side')) return Icons.tapas_outlined;
   if (name.contains('drink') || name.contains('lifestyle')) {
     return Icons.local_cafe_outlined;
   }
@@ -863,7 +874,7 @@ IconData _categoryIcon(String category, BusinessMode? mode) {
   if (name.contains('accessor')) return Icons.shopping_bag_outlined;
   return switch (mode) {
     BusinessMode.retail => Icons.shopping_bag_outlined,
-    BusinessMode.services => Icons.calendar_month_outlined,
+    BusinessMode.services => Icons.content_cut_outlined,
     _ => Icons.restaurant_outlined,
   };
 }
@@ -881,7 +892,7 @@ class _CatalogScreen extends StatelessWidget {
         final orderBar = Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (viewModel.itemCount > 0) ...[
+            ...[
               const SizedBox(height: 12),
               _Panel(
                 padding: const EdgeInsets.symmetric(
@@ -889,23 +900,39 @@ class _CatalogScreen extends StatelessWidget {
                   vertical: 8,
                 ),
                 child: Row(
+                  key: const Key('catalogActionDock'),
                   children: [
                     Expanded(
-                      child: Text(
-                        '${viewModel.itemCount} ${mode == BusinessMode.services
-                            ? 'appointment'
-                            : viewModel.itemCount == 1
-                            ? 'item'
-                            : 'items'}',
-                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            viewModel.itemCount == 0
+                                ? 'Your selection is empty'
+                                : '${viewModel.itemCount} ${mode == BusinessMode.services
+                                      ? (viewModel.itemCount == 1 ? 'service' : 'services')
+                                      : viewModel.itemCount == 1
+                                      ? 'item'
+                                      : 'items'}',
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          if (viewModel.itemCount > 0)
+                            Text(
+                              formatMoney(viewModel.totalMinor),
+                              style: UniversalType.price,
+                            ),
+                        ],
                       ),
                     ),
                     PrimaryActionButton(
                       label: mode == BusinessMode.services
-                          ? 'View booking'
+                          ? 'Review services'
                           : 'View order',
                       icon: Icons.shopping_cart_outlined,
-                      onPressed: viewModel.openSummary,
+                      onPressed: viewModel.itemCount > 0
+                          ? viewModel.openSummary
+                          : null,
                     ),
                   ],
                 ),
@@ -931,8 +958,12 @@ class _CatalogScreen extends StatelessWidget {
                                 BusinessMode.retail => 'Shop products',
                                 BusinessMode.services => 'Browse services',
                               },
+                              subtitle: mode == BusinessMode.services
+                                  ? 'Choose one service per category. No appointment date or time needed.'
+                                  : null,
                             );
                             final search = TextFormField(
+                              style: UniversalType.input,
                               key: ValueKey('catalogSearchField-${mode.name}'),
                               initialValue: viewModel.searchQuery,
                               onChanged: viewModel.updateSearch,
@@ -998,10 +1029,19 @@ class _CatalogScreen extends StatelessWidget {
                                     ),
                                   ),
                                 ),
-                                TextButton(
-                                  onPressed: viewModel.editOrderType,
-                                  child: const Text('Edit order type'),
-                                ),
+                                if (MediaQuery.sizeOf(context).width < 420 ||
+                                    MediaQuery.textScalerOf(context).scale(1) >
+                                        1.3)
+                                  IconButton(
+                                    tooltip: 'Edit order type',
+                                    onPressed: viewModel.editOrderType,
+                                    icon: const Icon(Icons.edit_outlined),
+                                  )
+                                else
+                                  TextButton(
+                                    onPressed: viewModel.editOrderType,
+                                    child: const Text('Edit order type'),
+                                  ),
                               ],
                             ),
                           ),
@@ -1042,89 +1082,154 @@ class _CategoryRail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tiles = [
-      for (final category in viewModel.categories)
-        Padding(
-          padding: EdgeInsets.only(
-            bottom: horizontal ? 0 : 3,
-            right: horizontal ? 8 : 0,
-          ),
-          child: Material(
-            color: viewModel.selectedCategory == category
-                ? UniversalColors.orangeSoft
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(9),
-            child: InkWell(
-              key: ValueKey('category-$category'),
-              onTap: () => viewModel.chooseCategory(category),
-              borderRadius: BorderRadius.circular(9),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 14,
-                ),
-                child: Row(
-                  mainAxisSize: horizontal
-                      ? MainAxisSize.min
-                      : MainAxisSize.max,
-                  children: [
-                    Icon(
-                      _categoryIcon(category, viewModel.activeMode),
-                      size: 18,
-                      color: viewModel.selectedCategory == category
-                          ? UniversalColors.orangeDark
-                          : UniversalColors.muted,
-                    ),
-                    const SizedBox(width: 10),
-                    Flexible(
-                      fit: FlexFit.loose,
-                      child: Text(
-                        category == 'All'
-                            ? viewModel.activeMode == BusinessMode.services
-                                  ? 'All services'
-                                  : 'All items'
-                            : category,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: viewModel.selectedCategory == category
-                              ? FontWeight.w800
-                              : FontWeight.w600,
-                          color: viewModel.selectedCategory == category
-                              ? UniversalColors.orangeDark
-                              : UniversalColors.ink,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+    Widget tile(String category) {
+      final selected = viewModel.selectedCategory == category;
+      final categoryName = category.trim().toLowerCase();
+      final foodSymbol =
+          viewModel.activeMode == BusinessMode.food &&
+          (categoryName == 'chicken' || categoryName == 'rice');
+      final Widget icon = !foodSymbol
+          ? Icon(
+              _categoryIcon(category, viewModel.activeMode),
+              size: horizontal ? 18 : 26,
+              color: selected
+                  ? UniversalColors.orangeDark
+                  : UniversalColors.muted,
+            )
+          : CustomPaint(
+              key: ValueKey('category-icon-$categoryName'),
+              size: Size.square(horizontal ? 18 : 26),
+              painter: _FoodCategoryIconPainter(
+                chicken: categoryName == 'chicken',
+                color: selected
+                    ? UniversalColors.orangeDark
+                    : UniversalColors.muted,
               ),
+            );
+      final label = Text(
+        category == 'All'
+            ? viewModel.activeMode == BusinessMode.services
+                  ? 'All services'
+                  : 'All items'
+            : category,
+        textAlign: horizontal ? TextAlign.start : TextAlign.center,
+        style: TextStyle(
+          fontSize: 14,
+          fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+          color: selected ? UniversalColors.orangeDark : UniversalColors.ink,
+        ),
+      );
+      return Padding(
+        padding: EdgeInsets.only(
+          bottom: horizontal ? 0 : 3,
+          right: horizontal ? 8 : 0,
+        ),
+        child: Material(
+          color: selected ? UniversalColors.orangeSoft : Colors.transparent,
+          borderRadius: BorderRadius.circular(9),
+          child: InkWell(
+            key: ValueKey('category-$category'),
+            onTap: () => viewModel.chooseCategory(category),
+            borderRadius: BorderRadius.circular(9),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: horizontal ? 12 : 8,
+                vertical: 14,
+              ),
+              child: horizontal
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        icon,
+                        const SizedBox(width: 10),
+                        Flexible(child: label),
+                      ],
+                    )
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [icon, const SizedBox(height: 8), label],
+                    ),
             ),
           ),
         ),
-    ];
+      );
+    }
+
+    final tiles = [for (final category in viewModel.categories) tile(category)];
     if (horizontal) {
       return SizedBox(
         height: 28 + MediaQuery.textScalerOf(context).scale(24),
         child: ListView(scrollDirection: Axis.horizontal, children: tiles),
       );
     }
-    return _Panel(
-      padding: const EdgeInsets.all(10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Padding(
-            padding: EdgeInsets.fromLTRB(10, 6, 10, 12),
-            child: Text(
-              'Categories',
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
-            ),
+    return KeyedSubtree(
+      key: const Key('categorySidebar'),
+      child: _Panel(
+        padding: const EdgeInsets.all(6),
+        child: Semantics(
+          label: 'Product categories',
+          child: ListView(
+            key: const Key('categorySidebarScroll'),
+            padding: EdgeInsets.zero,
+            children: tiles,
           ),
-          ...tiles,
-        ],
+        ),
       ),
     );
   }
+}
+
+class _FoodCategoryIconPainter extends CustomPainter {
+  const _FoodCategoryIconPainter({required this.chicken, required this.color});
+
+  final bool chicken;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 24, size.height / 24);
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.7
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    if (chicken) {
+      final drumstick = Path()
+        ..moveTo(13, 4)
+        ..cubicTo(17, 1.8, 21, 4.8, 20, 8.6)
+        ..cubicTo(19.4, 11.5, 16.6, 13.4, 13.8, 14)
+        ..lineTo(9.1, 18.7)
+        ..cubicTo(9.4, 20.1, 8.2, 21.3, 6.8, 20.8)
+        ..cubicTo(5.8, 21.6, 4.3, 20.9, 4.5, 19.7)
+        ..cubicTo(3.2, 18.8, 4.1, 17.1, 5.6, 17.3)
+        ..lineTo(10, 12.9)
+        ..cubicTo(9.4, 9.3, 10.2, 5.6, 13, 4)
+        ..close();
+      canvas.drawPath(drumstick, paint);
+    } else {
+      final bowl = Path()
+        ..moveTo(3, 12)
+        ..quadraticBezierTo(4, 20, 12, 20)
+        ..quadraticBezierTo(20, 20, 21, 12)
+        ..close();
+      final rice = Path()
+        ..moveTo(5, 12)
+        ..quadraticBezierTo(5, 9, 8, 9)
+        ..quadraticBezierTo(8.4, 6.5, 11, 7.5)
+        ..quadraticBezierTo(13, 5.5, 15, 8)
+        ..quadraticBezierTo(18.5, 7.6, 19, 12);
+      canvas.drawPath(bowl, paint);
+      canvas.drawPath(rice, paint);
+      canvas.drawLine(const Offset(9, 22), const Offset(15, 22), paint);
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_FoodCategoryIconPainter oldDelegate) =>
+      oldDelegate.chicken != chicken || oldDelegate.color != color;
 }
 
 class _ProductGrid extends StatelessWidget {
@@ -1248,21 +1353,13 @@ class _ProductCard extends StatelessWidget {
                           children: [
                             Text(
                               formatMoney(product.priceMinor),
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontVariations: [FontVariation('wght', 780)],
-                                color: UniversalColors.orangeDark,
-                                fontSize: 16,
-                                fontFeatures: UniversalType.figures,
-                              ),
+                              style: UniversalType.price,
                             ),
-                            if (product.durationMinutes != null)
+                            if (product.mode != BusinessMode.services &&
+                                product.durationMinutes != null)
                               Text(
                                 '${product.durationMinutes} min',
-                                style: const TextStyle(
-                                  fontSize: 14,
-                                  color: UniversalColors.muted,
-                                ),
+                                style: UniversalType.metadata,
                               ),
                           ],
                         ),
@@ -1294,9 +1391,12 @@ class _ProductArtwork extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (product.imageAsset != null) {
+    final reference = SalonReference.forProduct(product);
+    if (reference != null) return SalonReferenceImage(reference: reference);
+    final asset = foodDemoImage(product);
+    if (asset != null) {
       return Image.asset(
-        product.imageAsset!,
+        asset,
         fit: BoxFit.cover,
         errorBuilder: (_, _, _) => _fallback(),
       );
@@ -1387,63 +1487,72 @@ class _ProductDetailScreenState extends State<_ProductDetailScreen> {
               _Breadcrumb(
                 label: product.mode == BusinessMode.food
                     ? 'Food menu'
-                    : 'Retail catalog',
+                    : 'Item options',
               ),
               const SizedBox(height: 18),
               LayoutBuilder(
                 builder: (context, constraints) {
-                  final split = constraints.maxWidth > 620;
-                  final visual = SizedBox(
-                    height: split ? 275 : 190,
+                  final split =
+                      constraints.maxWidth >= 420 &&
+                      MediaQuery.textScalerOf(context).scale(1) <= 1.5;
+                  final photoSize = split
+                      ? (constraints.maxWidth * .32).clamp(120.0, 210.0)
+                      : (constraints.maxWidth * .55).clamp(100.0, 190.0);
+                  final visual = SizedBox.square(
+                    key: const Key('productDetailPhoto'),
+                    dimension: photoSize,
                     child: _ProductArtwork(product: product),
                   );
-                  final details = _ProductDetails(
-                    product: product,
-                    customizable:
-                        product.variants.isNotEmpty ||
-                        product.addOns.isNotEmpty,
-                    selection: _selection,
-                    quantity: _quantity,
-                    variants: product.variants,
-                    addOns: product.addOns,
-                    selectedAddOns: _selectedAddOns,
-                    remarkController: _remark,
-                    totalMinor: detailTotal,
-                    onSelection: (value) => setState(() => _selection = value),
-                    onToggleAddOn: (option, selected) => setState(() {
-                      if (selected) {
-                        _selectedAddOns.add(option.name);
-                      } else {
-                        _selectedAddOns.remove(option.name);
-                      }
-                    }),
-                    onQuantity: (value) => setState(() => _quantity = value),
-                    onAdd: () => widget.viewModel.addSelectedProduct(
-                      quantity: _quantity,
-                      optionLabel: _selection,
-                      variant: selectedVariant,
-                      addOns: selectedAddOns,
-                      remark: _remark.text,
-                    ),
-                    onBack: widget.viewModel.goBack,
-                  );
+                  final summary = _ProductSummary(product: product);
                   return split
                       ? Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Expanded(child: visual),
-                            const SizedBox(width: 28),
-                            Expanded(flex: 2, child: details),
+                            visual,
+                            const SizedBox(width: 24),
+                            Expanded(child: summary),
                           ],
                         )
                       : Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            visual,
-                            const SizedBox(height: 24),
-                            details,
+                            Center(child: visual),
+                            const SizedBox(height: 20),
+                            summary,
                           ],
                         );
                 },
+              ),
+              const SizedBox(height: 22),
+              _ProductDetails(
+                key: const Key('productDetailControls'),
+                editing: widget.viewModel.editingLine != null,
+                customizable:
+                    product.variants.isNotEmpty || product.addOns.isNotEmpty,
+                selection: _selection,
+                quantity: _quantity,
+                variants: product.variants,
+                addOns: product.addOns,
+                selectedAddOns: _selectedAddOns,
+                remarkController: _remark,
+                totalMinor: detailTotal,
+                onSelection: (value) => setState(() => _selection = value),
+                onToggleAddOn: (option, selected) => setState(() {
+                  if (selected) {
+                    _selectedAddOns.add(option.name);
+                  } else {
+                    _selectedAddOns.remove(option.name);
+                  }
+                }),
+                onQuantity: (value) => setState(() => _quantity = value),
+                onAdd: () => widget.viewModel.addSelectedProduct(
+                  quantity: _quantity,
+                  optionLabel: _selection,
+                  variant: selectedVariant,
+                  addOns: selectedAddOns,
+                  remark: _remark.text,
+                ),
+                onBack: widget.viewModel.goBack,
               ),
             ],
           ),
@@ -1453,41 +1562,13 @@ class _ProductDetailScreenState extends State<_ProductDetailScreen> {
   }
 }
 
-class _ProductDetails extends StatelessWidget {
-  const _ProductDetails({
-    required this.product,
-    required this.customizable,
-    required this.selection,
-    required this.quantity,
-    required this.variants,
-    required this.addOns,
-    required this.selectedAddOns,
-    required this.remarkController,
-    required this.totalMinor,
-    required this.onSelection,
-    required this.onToggleAddOn,
-    required this.onQuantity,
-    required this.onAdd,
-    required this.onBack,
-  });
-
+class _ProductSummary extends StatelessWidget {
+  const _ProductSummary({required this.product});
   final UniversalProduct product;
-  final bool customizable;
-  final String selection;
-  final int quantity;
-  final List<KioskOption> variants;
-  final List<KioskOption> addOns;
-  final Set<String> selectedAddOns;
-  final TextEditingController remarkController;
-  final int totalMinor;
-  final ValueChanged<String> onSelection;
-  final void Function(KioskOption option, bool selected) onToggleAddOn;
-  final ValueChanged<int> onQuantity;
-  final VoidCallback onAdd;
-  final VoidCallback onBack;
 
   @override
   Widget build(BuildContext context) => Column(
+    key: const Key('productDetailSummary'),
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       Text(
@@ -1516,13 +1597,51 @@ class _ProductDetails extends StatelessWidget {
         formatMoney(product.priceMinor),
         style: UniversalType.price.copyWith(fontSize: 21),
       ),
+    ],
+  );
+}
+
+class _ProductDetails extends StatelessWidget {
+  const _ProductDetails({
+    super.key,
+    required this.customizable,
+    this.editing = false,
+    required this.selection,
+    required this.quantity,
+    required this.variants,
+    required this.addOns,
+    required this.selectedAddOns,
+    required this.remarkController,
+    required this.totalMinor,
+    required this.onSelection,
+    required this.onToggleAddOn,
+    required this.onQuantity,
+    required this.onAdd,
+    required this.onBack,
+  });
+
+  final bool customizable;
+  final bool editing;
+  final String selection;
+  final int quantity;
+  final List<KioskOption> variants;
+  final List<KioskOption> addOns;
+  final Set<String> selectedAddOns;
+  final TextEditingController remarkController;
+  final int totalMinor;
+  final ValueChanged<String> onSelection;
+  final void Function(KioskOption option, bool selected) onToggleAddOn;
+  final ValueChanged<int> onQuantity;
+  final VoidCallback onAdd;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
       if (customizable) ...[
-        const SizedBox(height: 22),
         if (variants.isNotEmpty) ...[
-          const Text(
-            'Choose an option',
-            style: TextStyle(fontWeight: FontWeight.w900),
-          ),
+          const Text('Choose an option', style: UniversalType.sectionHeading),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,
@@ -1543,7 +1662,7 @@ class _ProductDetails extends StatelessWidget {
         ],
         if (addOns.isNotEmpty) ...[
           const SizedBox(height: 18),
-          const Text('Add-ons', style: TextStyle(fontWeight: FontWeight.w900)),
+          const Text('Add-ons', style: UniversalType.sectionHeading),
           const SizedBox(height: 7),
           for (final option in addOns)
             CheckboxListTile(
@@ -1561,6 +1680,7 @@ class _ProductDetails extends StatelessWidget {
       ],
       const SizedBox(height: 18),
       TextField(
+        style: UniversalType.input,
         controller: remarkController,
         maxLines: 2,
         textInputAction: TextInputAction.done,
@@ -1571,12 +1691,21 @@ class _ProductDetails extends StatelessWidget {
         ),
       ),
       const SizedBox(height: 22),
-      Row(
-        children: [
-          const Text('Quantity', style: TextStyle(fontWeight: FontWeight.w900)),
-          const Spacer(),
-          _QuantityStepper(quantity: quantity, onChanged: onQuantity),
-        ],
+      SizedBox(
+        width: double.infinity,
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 10,
+          children: [
+            const Text(
+              'Quantity',
+              style: TextStyle(fontWeight: FontWeight.w900),
+            ),
+            _QuantityStepper(quantity: quantity, onChanged: onQuantity),
+          ],
+        ),
       ),
       const SizedBox(height: 24),
       LayoutBuilder(
@@ -1591,7 +1720,8 @@ class _ProductDetails extends StatelessWidget {
                   ),
                   const SizedBox(height: 10),
                   PrimaryActionButton(
-                    label: 'Add to order · ${formatMoney(totalMinor)}',
+                    label:
+                        '${editing ? 'Save changes' : 'Add to order'} · ${formatMoney(totalMinor)}',
                     onPressed: onAdd,
                     expanded: true,
                   ),
@@ -1607,7 +1737,8 @@ class _ProductDetails extends StatelessWidget {
                   const SizedBox(width: 10),
                   Expanded(
                     child: PrimaryActionButton(
-                      label: 'Add to order · ${formatMoney(totalMinor)}',
+                      label:
+                          '${editing ? 'Save changes' : 'Add to order'} · ${formatMoney(totalMinor)}',
                       onPressed: onAdd,
                       expanded: true,
                     ),
@@ -1659,13 +1790,16 @@ class _QuantityStepper extends StatelessWidget {
 }
 
 String _lineDetails(CartLine line) => [
+  if (line.product.mode == BusinessMode.retail &&
+      line.product.variants.isEmpty &&
+      line.product.description.isNotEmpty)
+    line.product.description,
   if (line.variant != null)
     '${line.variant!.name}${line.variant!.surchargeMinor > 0 ? ' (+${formatMoney(line.variant!.surchargeMinor)})' : ''}',
   for (final option in line.addOns)
     'Add-on: ${option.name}${option.surchargeMinor > 0 ? ' (+${formatMoney(option.surchargeMinor)})' : ''}',
-  if (line.isBooking)
-    '${line.appointmentDate} · ${UniversalKioskViewModel.timeLabel(line.appointmentTime!)} · ${line.product.durationMinutes} min',
-  if (!line.isBooking) 'Quantity: ${line.quantity}',
+  if (line.isService) 'Category: ${line.product.category}',
+  if (!line.isService) 'Quantity: ${line.quantity}',
   if (line.remark.isNotEmpty) 'Remarks: ${line.remark}',
 ].join('\n');
 
@@ -1675,6 +1809,7 @@ class _OrderSummaryScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => _CenteredFlow(
+    alignment: Alignment.center,
     maxWidth: 820,
     child: SingleChildScrollView(
       child: _Panel(
@@ -1682,7 +1817,9 @@ class _OrderSummaryScreen extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             SectionHeading(
-              title: viewModel.hasBooking ? 'Booking summary' : 'Order summary',
+              title: viewModel.activeMode == BusinessMode.services
+                  ? 'Service summary'
+                  : 'Order summary',
               subtitle: 'Review your selections before continuing.',
             ),
             const SizedBox(height: 24),
@@ -1714,9 +1851,11 @@ class _OrderSummaryScreen extends StatelessWidget {
                       children: [
                         Text(
                           line.product.name,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w800,
-                            color: UniversalColors.ink,
+                          style: UniversalType.sectionHeading.copyWith(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w600,
+                            fontVariations: const [FontVariation('wght', 650)],
+                            height: 1.25,
                           ),
                         ),
                         const SizedBox(height: 5),
@@ -1751,11 +1890,12 @@ class _OrderSummaryScreen extends StatelessWidget {
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            IconButton(
-                              tooltip: 'Edit ${line.product.name}',
-                              onPressed: () => viewModel.editLine(line),
-                              icon: const Icon(Icons.edit_outlined, size: 18),
-                            ),
+                            if (line.product.id != retailPaperBag.id)
+                              IconButton(
+                                tooltip: 'Edit ${line.product.name}',
+                                onPressed: () => viewModel.editLine(line),
+                                icon: const Icon(Icons.edit_outlined, size: 18),
+                              ),
                             IconButton(
                               tooltip: 'Remove ${line.product.name}',
                               onPressed: () => viewModel.removeLine(line),
@@ -1807,7 +1947,9 @@ class _OrderSummaryScreen extends StatelessWidget {
               runSpacing: 10,
               children: [
                 SecondaryActionButton(
-                  label: 'Continue browsing',
+                  label: viewModel.activeMode == BusinessMode.retail
+                      ? 'Scan more items'
+                      : 'Continue browsing',
                   onPressed: viewModel.continueBrowsing,
                 ),
                 PrimaryActionButton(
@@ -1846,6 +1988,20 @@ class _PriceBreakdown extends StatelessWidget {
           label: 'Add-ons',
           value: formatMoney(viewModel.addOnTotalMinor),
         ),
+      _SummaryDetailRow(
+        label: 'Item subtotal',
+        value: formatMoney(viewModel.amounts.subtotalMinor),
+      ),
+      _SummaryDetailRow(
+        label:
+            'Demo tax (${KioskCheckoutCharges.rateLabel(viewModel.amounts.charges.taxBasisPoints)}%)',
+        value: formatMoney(viewModel.amounts.taxMinor),
+      ),
+      _SummaryDetailRow(
+        label:
+            'Service charge (${KioskCheckoutCharges.rateLabel(viewModel.amounts.charges.serviceBasisPoints)}%)',
+        value: formatMoney(viewModel.amounts.serviceMinor),
+      ),
       const Divider(height: 22),
       _SummaryDetailRow(
         label: 'Total',
@@ -1856,12 +2012,40 @@ class _PriceBreakdown extends StatelessWidget {
   );
 }
 
-class _PaymentScreen extends StatelessWidget {
+class _PaymentScreen extends StatefulWidget {
   const _PaymentScreen({required this.viewModel});
   final UniversalKioskViewModel viewModel;
 
   @override
+  State<_PaymentScreen> createState() => _PaymentScreenState();
+}
+
+class _PaymentScreenState extends State<_PaymentScreen> {
+  DemoPaymentMethod _selected = DemoPaymentMethod.payAtCounter;
+
+  UniversalKioskViewModel get viewModel => widget.viewModel;
+
+  List<DemoPaymentMethod> get _methods =>
+      viewModel.activeMode == BusinessMode.services
+      ? const [DemoPaymentMethod.payAtCounter]
+      : DemoPaymentMethod.values;
+
+  String get _confirmLabel => switch (_selected) {
+    DemoPaymentMethod.card => 'Simulate card approval',
+    DemoPaymentMethod.qr => 'Simulate QR payment',
+    DemoPaymentMethod.payAtCounter =>
+      viewModel.hasBooking ? 'Confirm booking' : 'Confirm order',
+  };
+
+  Key get _confirmKey => switch (_selected) {
+    DemoPaymentMethod.card => const Key('confirmCardPaymentButton'),
+    DemoPaymentMethod.qr => const Key('confirmQrPaymentButton'),
+    DemoPaymentMethod.payAtCounter => const Key('confirmPayAtCounterButton'),
+  };
+
+  @override
   Widget build(BuildContext context) => _CenteredFlow(
+    alignment: Alignment.center,
     maxWidth: 820,
     child: SingleChildScrollView(
       child: _Panel(
@@ -1870,57 +2054,59 @@ class _PaymentScreen extends StatelessWidget {
           children: [
             const SectionHeading(
               title: 'Payment method',
-              subtitle: 'Confirm your selection, then pay at the counter.',
+              subtitle: 'Choose how you would like to complete this order.',
             ),
-            const SizedBox(height: 24),
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                border: Border.all(color: UniversalColors.counterBorder),
-                color: UniversalColors.counterSurface,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.point_of_sale_outlined,
-                    color: UniversalColors.orange,
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Pay at Counter',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w800,
-                            color: UniversalColors.ink,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Show your ${viewModel.hasBooking ? 'booking' : 'order'} number to the cashier.',
-                          style: const TextStyle(
-                            fontSize: 14,
-                            color: UniversalColors.muted,
-                          ),
-                        ),
-                      ],
+            const SizedBox(height: 20),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final tiles = [
+                  for (final method in _methods)
+                    _PaymentMethodTile(
+                      method: method,
+                      selected: _selected == method,
+                      onTap: () => setState(() => _selected = method),
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  const Icon(
-                    Icons.check_circle,
-                    color: UniversalColors.orange,
-                    size: 22,
-                  ),
-                ],
-              ),
+                ];
+                if (constraints.maxWidth >= 680 && tiles.length > 1) {
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (var index = 0; index < tiles.length; index++) ...[
+                        if (index > 0) const SizedBox(width: 10),
+                        Expanded(child: tiles[index]),
+                      ],
+                    ],
+                  );
+                }
+                return Column(
+                  children: [
+                    for (var index = 0; index < tiles.length; index++) ...[
+                      if (index > 0) const SizedBox(height: 10),
+                      tiles[index],
+                    ],
+                  ],
+                );
+              },
             ),
+            if (_selected != DemoPaymentMethod.payAtCounter) ...[
+              const SizedBox(height: 18),
+              _ElectronicPaymentPanel(
+                method: _selected,
+                totalMinor: viewModel.totalMinor,
+                orderNumber: viewModel.orderNumber,
+              ),
+            ],
             const SizedBox(height: 22),
             _PriceBreakdown(viewModel: viewModel),
             const SizedBox(height: 24),
+            Text(
+              _selected.isElectronicallyPaid
+                  ? 'Demo payment only. No bank, card terminal, QR provider or payment gateway is connected, so no real funds are deducted.'
+                  : 'Pay the displayed amount to the cashier. Tax and service charge are calculated locally for this demo.',
+              key: const Key('paymentDemoNotice'),
+              style: UniversalType.metadata,
+            ),
+            const SizedBox(height: 16),
             Wrap(
               alignment: WrapAlignment.end,
               spacing: 10,
@@ -1931,12 +2117,15 @@ class _PaymentScreen extends StatelessWidget {
                   onPressed: viewModel.openSummary,
                 ),
                 PrimaryActionButton(
-                  key: const Key('confirmPayAtCounterButton'),
-                  label: viewModel.hasBooking
-                      ? 'Confirm booking'
-                      : 'Confirm order',
-                  icon: Icons.check,
-                  onPressed: viewModel.completePayment,
+                  key: _confirmKey,
+                  label: _confirmLabel,
+                  icon: _selected == DemoPaymentMethod.qr
+                      ? Icons.qr_code_2
+                      : _selected == DemoPaymentMethod.card
+                      ? Icons.credit_card
+                      : Icons.check,
+                  onPressed: () =>
+                      viewModel.completePayment(paymentMethod: _selected),
                 ),
               ],
             ),
@@ -1945,6 +2134,162 @@ class _PaymentScreen extends StatelessWidget {
       ),
     ),
   );
+}
+
+class _PaymentMethodTile extends StatelessWidget {
+  const _PaymentMethodTile({
+    required this.method,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final DemoPaymentMethod method;
+  final bool selected;
+  final VoidCallback onTap;
+
+  IconData get _icon => switch (method) {
+    DemoPaymentMethod.payAtCounter => Icons.point_of_sale_outlined,
+    DemoPaymentMethod.card => Icons.credit_card,
+    DemoPaymentMethod.qr => Icons.qr_code_2,
+  };
+
+  String get _description => switch (method) {
+    DemoPaymentMethod.payAtCounter =>
+      'Pay the cashier using your order number.',
+    DemoPaymentMethod.card => 'Debit, credit, tap, insert or swipe.',
+    DemoPaymentMethod.qr => 'Scan the kiosk QR with your payment app.',
+  };
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: selected ? UniversalColors.counterSurface : Colors.white,
+    shape: RoundedRectangleBorder(
+      side: BorderSide(
+        color: selected ? UniversalColors.selectedBorder : UniversalColors.line,
+        width: selected ? 2 : 1,
+      ),
+      borderRadius: BorderRadius.circular(14),
+    ),
+    clipBehavior: Clip.antiAlias,
+    child: InkWell(
+      key: ValueKey('paymentMethod-${method.name}'),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.all(15),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(_icon, color: UniversalColors.orange, size: 25),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    method.label,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      color: UniversalColors.ink,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(_description, style: UniversalType.metadata),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Icon(
+              selected ? Icons.radio_button_checked : Icons.radio_button_off,
+              color: selected ? UniversalColors.orange : UniversalColors.muted,
+              size: 21,
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+class _ElectronicPaymentPanel extends StatelessWidget {
+  const _ElectronicPaymentPanel({
+    required this.method,
+    required this.totalMinor,
+    required this.orderNumber,
+  });
+
+  final DemoPaymentMethod method;
+  final int totalMinor;
+  final int orderNumber;
+
+  @override
+  Widget build(BuildContext context) {
+    if (method == DemoPaymentMethod.card) {
+      return Container(
+        key: const Key('cardPaymentPanel'),
+        width: double.infinity,
+        padding: const EdgeInsets.all(18),
+        decoration: BoxDecoration(
+          color: UniversalColors.orangeSoft,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: const Row(
+          children: [
+            Icon(Icons.contactless_outlined, color: UniversalColors.orange),
+            SizedBox(width: 14),
+            Expanded(
+              child: Text(
+                'Use the card terminal to tap, insert or swipe. For this local demo, use the button below to simulate approval.',
+                style: TextStyle(height: 1.45),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    final payload =
+        'MYSZTECH-DEMO|ORDER=$orderNumber|AMOUNT=$totalMinor|CURRENCY=MYR';
+    return Container(
+      key: const Key('qrPaymentPanel'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: UniversalColors.line),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        children: [
+          const Text('Scan to pay', style: UniversalType.sectionHeading),
+          const SizedBox(height: 6),
+          Text(
+            formatMoney(totalMinor),
+            style: UniversalType.price.copyWith(fontSize: 22),
+          ),
+          const SizedBox(height: 14),
+          Semantics(
+            label: 'Demo QR payment code',
+            image: true,
+            child: BarcodeWidget(
+              key: const Key('demoPaymentQr'),
+              barcode: Barcode.qrCode(),
+              data: payload,
+              width: 190,
+              height: 190,
+              padding: const EdgeInsets.all(10),
+              backgroundColor: Colors.white,
+              drawText: false,
+            ),
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'Demo QR only · No real payment request is created.',
+            textAlign: TextAlign.center,
+            style: UniversalType.metadata,
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _SummaryDetailRow extends StatelessWidget {
@@ -2067,106 +2412,73 @@ class _ServiceBookingScreenState extends State<_ServiceBookingScreen> {
                           formatMoney(service.priceMinor),
                           style: UniversalType.price,
                         ),
-                        if (service.durationMinutes != null)
-                          Text(
-                            '${service.durationMinutes} minutes',
-                            style: const TextStyle(
-                              color: UniversalColors.muted,
-                              fontSize: 14,
-                            ),
-                          ),
                       ],
                     ),
                   ),
                 ],
               ),
               const SizedBox(height: 28),
-              const Text(
-                'Choose a date',
-                style: TextStyle(fontWeight: FontWeight.w900),
-              ),
-              const SizedBox(height: 10),
-              SecondaryActionButton(
-                key: const Key('bookingDatePicker'),
-                label: widget.viewModel.bookingDate,
-                icon: Icons.calendar_today_outlined,
-                onPressed: () async {
-                  final today = UniversalKioskViewModel.malaysiaToday;
-                  final date = await showDatePicker(
-                    context: context,
-                    initialDate:
-                        DateTime.tryParse(widget.viewModel.bookingDate) ??
-                        today,
-                    firstDate: today,
-                    lastDate: DateTime(today.year + 2, today.month, today.day),
-                  );
-                  if (date != null && mounted) {
-                    widget.viewModel.chooseBookingDate(
-                      UniversalKioskViewModel.dateValue(date),
-                    );
-                  }
-                },
-              ),
-              const SizedBox(height: 22),
-              const Text(
-                'Choose a time (Malaysia)',
-                style: TextStyle(fontWeight: FontWeight.w900),
-              ),
-              const SizedBox(height: 10),
-              if (widget.viewModel.appointmentTimes.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 12),
-                  child: Text(
-                    'No appointment times are available. Please ask at the counter.',
-                    style: TextStyle(color: UniversalColors.muted),
+              if (SalonReference.forProduct(service) != null) ...[
+                SecondaryActionButton(
+                  key: const Key('viewServiceReferenceButton'),
+                  label: 'View style reference',
+                  icon: Icons.photo_outlined,
+                  onPressed: () => showSalonReference(
+                    context,
+                    SalonReference.forProduct(service)!,
                   ),
-                )
-              else
-                Wrap(
-                  spacing: 9,
-                  runSpacing: 9,
-                  children: [
-                    for (final time in widget.viewModel.appointmentTimes)
-                      ChoiceChip(
-                        key: ValueKey('booking-time-$time'),
-                        label: Text(UniversalKioskViewModel.timeLabel(time)),
-                        selected: widget.viewModel.bookingTime == time,
-                        onSelected: (_) =>
-                            widget.viewModel.chooseBookingTime(time),
-                      ),
-                  ],
+                ),
+                const SizedBox(height: 12),
+              ],
+              const Text(
+                'Choose one service per category. No appointment needed.',
+                style: UniversalType.metadata,
+              ),
+              if (widget.viewModel.serviceForCategory(service.category)
+                  case final current?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    'Selected in ${service.category}: ${current.product.name}. Saving this selection replaces only that category.',
+                    style: UniversalType.metadata,
+                  ),
                 ),
               if (service.variants.isNotEmpty) ...[
                 const SizedBox(height: 22),
-                const Text(
-                  'Service options',
-                  style: TextStyle(fontWeight: FontWeight.w900),
+                Text(
+                  service.hasHairLengthPricing
+                      ? 'Hair length'
+                      : 'Service options',
+                  style: UniversalType.sectionHeading,
                 ),
                 const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final option in service.variants)
-                      ChoiceChip(
-                        label: Text(
-                          option.surchargeMinor == 0
-                              ? option.name
-                              : '${option.name} (+${formatMoney(option.surchargeMinor)})',
+                if (service.hasHairLengthPricing)
+                  SalonHairLengthOptions(
+                    options: service.variants,
+                    basePriceMinor: service.priceMinor,
+                    selectedName: _variantName,
+                    onSelected: (name) => setState(() => _variantName = name),
+                  )
+                else
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final option in service.variants)
+                        ChoiceChip(
+                          label: Text(
+                            '${option.name} · ${formatMoney(service.priceMinor + option.surchargeMinor)}',
+                          ),
+                          selected: _variantName == option.name,
+                          onSelected: (_) =>
+                              setState(() => _variantName = option.name),
                         ),
-                        selected: _variantName == option.name,
-                        onSelected: (_) =>
-                            setState(() => _variantName = option.name),
-                      ),
-                  ],
-                ),
+                    ],
+                  ),
               ],
               if (service.addOns.isNotEmpty) ...[
                 const SizedBox(height: 18),
-                const Text(
-                  'Add-ons',
-                  style: TextStyle(fontWeight: FontWeight.w900),
-                ),
+                const Text('Add-ons', style: UniversalType.sectionHeading),
                 for (final option in service.addOns)
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
@@ -2188,6 +2500,7 @@ class _ServiceBookingScreenState extends State<_ServiceBookingScreen> {
               ],
               const SizedBox(height: 16),
               TextField(
+                style: UniversalType.input,
                 controller: _remark,
                 maxLines: 2,
                 decoration: const InputDecoration(
@@ -2208,12 +2521,15 @@ class _ServiceBookingScreenState extends State<_ServiceBookingScreen> {
                   ),
                   const SizedBox(width: 10),
                   PrimaryActionButton(
-                    label: widget.viewModel.bookingTime.isEmpty
-                        ? 'Choose a time to continue'
-                        : 'Review booking',
-                    onPressed: widget.viewModel.bookingTime.isEmpty
+                    key: const Key('addServiceButton'),
+                    label: service.variants.isNotEmpty && variant == null
+                        ? 'Choose an option to continue'
+                        : widget.viewModel.editingLine != null
+                        ? 'Save changes'
+                        : 'Add service · ${formatMoney(service.priceMinor + (variant?.surchargeMinor ?? 0) + addOns.fold<int>(0, (sum, option) => sum + option.surchargeMinor))}',
+                    onPressed: service.variants.isNotEmpty && variant == null
                         ? null
-                        : () => widget.viewModel.confirmBooking(
+                        : () => widget.viewModel.addSelectedProduct(
                             variant: variant,
                             addOns: addOns,
                             remark: _remark.text,
@@ -2236,6 +2552,7 @@ class _SuccessScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => _CenteredFlow(
+    alignment: Alignment.center,
     maxWidth: 640,
     child: SingleChildScrollView(
       child: _Panel(
@@ -2300,10 +2617,16 @@ class _SuccessScreen extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 4),
-                  const Text(
-                    'Payment pending · Please proceed to the cashier.',
+                  Text(
+                    viewModel
+                                .receiptSnapshot
+                                ?.paymentMethod
+                                .isElectronicallyPaid ==
+                            true
+                        ? 'Payment approved · Demo transaction.'
+                        : 'Payment pending · Please proceed to the cashier.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(
+                    style: const TextStyle(
                       fontSize: 14,
                       color: UniversalColors.orangeDark,
                     ),
@@ -2312,15 +2635,43 @@ class _SuccessScreen extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 24),
+            _SummaryDetailRow(
+              label:
+                  viewModel
+                          .receiptSnapshot
+                          ?.paymentMethod
+                          .isElectronicallyPaid ==
+                      true
+                  ? 'Amount paid (demo)'
+                  : 'Amount due',
+              value: formatMoney(viewModel.totalMinor),
+              emphasized: true,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              viewModel.activeMode == BusinessMode.services
+                  ? viewModel.cart
+                        .map(
+                          (line) =>
+                              '${line.product.name}\n${_lineDetails(line)}',
+                        )
+                        .join('\n\n')
+                  : '${viewModel.orderType?.label ?? 'Order'}${viewModel.tableNumber.isEmpty ? '' : ' · Table ${viewModel.tableNumber}'}',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: UniversalColors.muted,
+                fontSize: 14,
+              ),
+            ),
+            const SizedBox(height: 24),
             if (viewModel.receiptEnabled) ...[
               SecondaryActionButton(
-                label: 'Print receipt',
+                label: 'View receipt',
                 icon: Icons.receipt_long_outlined,
                 onPressed: () => showDialog<void>(
                   context: context,
                   barrierColor: UniversalColors.dialogBarrier,
-                  builder: (context) =>
-                      _ReceiptPreviewDialog(viewModel: viewModel),
+                  builder: (context) => _ReceiptDialog(viewModel: viewModel),
                 ),
               ),
               const SizedBox(height: 10),
@@ -2338,138 +2689,19 @@ class _SuccessScreen extends StatelessWidget {
   );
 }
 
-class _ReceiptPreviewDialog extends StatelessWidget {
-  const _ReceiptPreviewDialog({required this.viewModel});
-
+class _ReceiptDialog extends StatelessWidget {
+  const _ReceiptDialog({required this.viewModel});
   final UniversalKioskViewModel viewModel;
 
   @override
-  Widget build(BuildContext context) => Dialog(
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 436),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              viewModel.receiptHeader.isEmpty
-                  ? viewModel.businessName
-                  : viewModel.receiptHeader,
-              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              viewModel.activeMode?.label ?? '',
-              style: const TextStyle(color: UniversalColors.muted),
-            ),
-            const Divider(height: 28),
-            Text(
-              viewModel.reference ?? '',
-              style: const TextStyle(
-                fontWeight: FontWeight.w800,
-                fontFeatures: UniversalType.figures,
-              ),
-            ),
-            if (viewModel.tableNumber.isNotEmpty)
-              Text(
-                'Dine-in · Table ${viewModel.tableNumber}',
-                style: const TextStyle(
-                  fontSize: 14,
-                  color: UniversalColors.muted,
-                ),
-              ),
-            for (final line in viewModel.cart) ...[
-              const SizedBox(height: 14),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Text(
-                      '${line.quantity} × ${line.product.name}',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontFeatures: UniversalType.figures,
-                      ),
-                    ),
-                  ),
-                  Text(
-                    formatMoney(line.totalMinor),
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontFeatures: UniversalType.figures,
-                    ),
-                  ),
-                ],
-              ),
-              if (line.details.isNotEmpty)
-                Text(
-                  line.details,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    color: UniversalColors.muted,
-                  ),
-                ),
-            ],
-            const Divider(height: 28),
-            _SummaryDetailRow(
-              label: 'Total',
-              value: formatMoney(viewModel.totalMinor),
-              emphasized: true,
-            ),
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: UniversalColors.orangeSoft,
-                borderRadius: BorderRadius.circular(9),
-              ),
-              child: const Text(
-                'Pay at Counter · Payment pending',
-                style: TextStyle(
-                  color: UniversalColors.orangeDark,
-                  fontSize: 14,
-                ),
-              ),
-            ),
-            const SizedBox(height: 5),
-            Text(
-              viewModel.receiptFooter,
-              style: const TextStyle(color: UniversalColors.muted),
-            ),
-            const SizedBox(height: 22),
-            Wrap(
-              alignment: WrapAlignment.end,
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('Close'),
-                ),
-                const SizedBox(width: 8),
-                ElevatedButton.icon(
-                  onPressed: () {
-                    Navigator.of(context).pop();
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'Demo print complete. Payment is still pending.',
-                        ),
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.print_outlined),
-                  label: const Text('Print'),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
+  Widget build(BuildContext context) {
+    final receipt = viewModel.receiptSnapshot;
+    if (receipt == null) return const SizedBox.shrink();
+    return KioskReceiptDialog(
+      receipt: receipt,
+      paperWidth: viewModel.printerSettings.paperWidth,
+    );
+  }
 }
 
 class _AdminWelcomeScreen extends StatelessWidget {
@@ -2500,22 +2732,36 @@ class _AdminWelcomeScreen extends StatelessWidget {
             ),
             const SizedBox(height: 22),
             Text(
-              'Set up your kiosk',
+              viewModel.isUpgradingLegacySetup
+                  ? 'Upgrade existing kiosk'
+                  : viewModel.isActivated
+                  ? 'Staff Settings'
+                  : 'Set up this kiosk',
               style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                 fontSize: UniversalLayout.of(context).detailHeadingSize,
               ),
             ),
             const SizedBox(height: 8),
-            const Text(
-              'Add your business details and choose the experience your customers will use.',
+            Text(
+              viewModel.isUpgradingLegacySetup
+                  ? 'Your saved business details and catalogue have been kept. Review them and create a six-digit staff PIN to finish upgrading. Nothing changes until you save and activate.'
+                  : 'Add your business details and choose the experience your customers will use.',
               textAlign: TextAlign.center,
               style: TextStyle(color: UniversalColors.muted, height: 1.45),
             ),
             const SizedBox(height: 28),
             PrimaryActionButton(
-              label: 'Get started',
-              onPressed: () =>
-                  viewModel.openAdminStep(UniversalScreen.adminBusinessInfo),
+              key: const Key('setupGetStartedButton'),
+              label: viewModel.isUpgradingLegacySetup
+                  ? 'Review saved setup'
+                  : viewModel.isActivated
+                  ? 'Edit configuration'
+                  : 'Get started',
+              onPressed: () => viewModel.openAdminStep(
+                viewModel.isUpgradingLegacySetup
+                    ? UniversalScreen.adminReview
+                    : UniversalScreen.adminBusinessInfo,
+              ),
             ),
           ],
         ),
@@ -2541,6 +2787,7 @@ class _BusinessInformationScreenState
   late final TextEditingController _email;
   late final TextEditingController _phone;
   late final TextEditingController _address;
+  StaffFormAutosave? _autoSave;
 
   @override
   void initState() {
@@ -2549,10 +2796,26 @@ class _BusinessInformationScreenState
     _email = TextEditingController(text: widget.viewModel.companyEmail);
     _phone = TextEditingController(text: widget.viewModel.phone);
     _address = TextEditingController(text: widget.viewModel.businessLocation);
+    if (widget.viewModel.isStaffWorkspace) {
+      _autoSave = StaffFormAutosave(widget.viewModel, _applyAutomatically);
+    }
+  }
+
+  bool _applyAutomatically() {
+    if (!(_form.currentState?.validate() ?? false)) return false;
+    widget.viewModel.updateBusinessInformation(
+      name: _name.text,
+      email: _email.text,
+      phone: _phone.text,
+      address: _address.text,
+      stayOnPage: true,
+    );
+    return !widget.viewModel.hasPendingFormEdits;
   }
 
   @override
   void dispose() {
+    _autoSave?.dispose();
     for (final controller in [_name, _email, _phone, _address]) {
       controller.dispose();
     }
@@ -2565,6 +2828,7 @@ class _BusinessInformationScreenState
     subtitle: 'These details identify your kiosk and appear on the receipt.',
     child: Form(
       key: _form,
+      onChanged: () => _autoSave?.changed(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -2580,6 +2844,7 @@ class _BusinessInformationScreenState
                   SizedBox(
                     width: width,
                     child: TextFormField(
+                      style: UniversalType.input,
                       key: const Key('businessNameField'),
                       controller: _name,
                       decoration: const InputDecoration(
@@ -2593,6 +2858,7 @@ class _BusinessInformationScreenState
                   SizedBox(
                     width: width,
                     child: TextFormField(
+                      style: UniversalType.input,
                       key: const Key('companyEmailField'),
                       controller: _email,
                       decoration: const InputDecoration(
@@ -2610,6 +2876,7 @@ class _BusinessInformationScreenState
                   SizedBox(
                     width: width,
                     child: TextFormField(
+                      style: UniversalType.input,
                       controller: _phone,
                       decoration: const InputDecoration(
                         labelText: 'Phone number (optional)',
@@ -2620,6 +2887,7 @@ class _BusinessInformationScreenState
                   SizedBox(
                     width: width,
                     child: TextFormField(
+                      style: UniversalType.input,
                       controller: _address,
                       decoration: const InputDecoration(
                         labelText: 'Business address (optional)',
@@ -2630,31 +2898,35 @@ class _BusinessInformationScreenState
               );
             },
           ),
-          const SizedBox(height: 26),
-          Wrap(
-            alignment: WrapAlignment.end,
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              SecondaryActionButton(
-                label: 'Back',
-                onPressed: widget.viewModel.goBack,
-              ),
-              PrimaryActionButton(
-                label: 'Continue',
-                icon: null,
-                onPressed: () {
-                  if (!_form.currentState!.validate()) return;
-                  widget.viewModel.updateBusinessInformation(
-                    name: _name.text,
-                    email: _email.text,
-                    phone: _phone.text,
-                    address: _address.text,
-                  );
-                },
-              ),
-            ],
-          ),
+          if (!widget.viewModel.isStaffWorkspace) ...[
+            const SizedBox(height: 26),
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                SecondaryActionButton(
+                  label: widget.viewModel.isStaffWorkspace ? 'Cancel' : 'Back',
+                  onPressed: widget.viewModel.goBack,
+                ),
+                PrimaryActionButton(
+                  label: widget.viewModel.isStaffWorkspace
+                      ? 'Apply changes'
+                      : 'Continue',
+                  icon: null,
+                  onPressed: () {
+                    if (!_form.currentState!.validate()) return;
+                    widget.viewModel.updateBusinessInformation(
+                      name: _name.text,
+                      email: _email.text,
+                      phone: _phone.text,
+                      address: _address.text,
+                    );
+                  },
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     ),
@@ -2680,29 +2952,38 @@ class _BusinessModeScreen extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
             child: _AdminModeTile(
+              key: ValueKey('business-mode-${option.name}'),
               mode: option,
               selected: option == viewModel.configuredMode,
-              onTap: () => viewModel.setConfiguredMode(option),
+              onTap: viewModel.isModeAvailable(option)
+                  ? () => viewModel.setConfiguredMode(option)
+                  : null,
             ),
           ),
-        const SizedBox(height: 16),
-        Wrap(
-          alignment: WrapAlignment.end,
-          spacing: 10,
-          runSpacing: 10,
-          children: [
-            SecondaryActionButton(
-              label: 'Back',
-              icon: Icons.arrow_back,
-              onPressed: viewModel.goBack,
-            ),
-            const SizedBox(width: 10),
-            PrimaryActionButton(
-              label: 'Continue',
-              onPressed: viewModel.continueAdminMode,
-            ),
-          ],
-        ),
+        if (!viewModel.isStaffWorkspace) ...[
+          const SizedBox(height: 16),
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              SecondaryActionButton(
+                label: 'Back',
+                icon: Icons.arrow_back,
+                onPressed: viewModel.goBack,
+              ),
+              const SizedBox(width: 10),
+              PrimaryActionButton(
+                label: viewModel.isStaffWorkspace
+                    ? 'Apply changes'
+                    : 'Continue',
+                onPressed: viewModel.isModeAvailable(viewModel.configuredMode)
+                    ? viewModel.continueAdminMode
+                    : null,
+              ),
+            ],
+          ),
+        ],
       ],
     ),
   );
@@ -2710,6 +2991,7 @@ class _BusinessModeScreen extends StatelessWidget {
 
 class _AdminModeTile extends StatelessWidget {
   const _AdminModeTile({
+    super.key,
     required this.mode,
     required this.selected,
     required this.onTap,
@@ -2717,7 +2999,7 @@ class _AdminModeTile extends StatelessWidget {
 
   final BusinessMode mode;
   final bool selected;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -2735,8 +3017,8 @@ class _AdminModeTile extends StatelessWidget {
         UniversalColors.retailSurface,
       ),
       BusinessMode.services => (
-        Icons.calendar_month_outlined,
-        'Service catalogues and appointment booking.',
+        Icons.content_cut_outlined,
+        'Salon services, one selection per category.',
         UniversalColors.servicesIcon,
         UniversalColors.servicesSurface,
       ),
@@ -2769,7 +3051,9 @@ class _AdminModeTile extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      mode.label,
+                      onTap == null
+                          ? '${mode.label} · Coming soon'
+                          : mode.label,
                       style: const TextStyle(
                         fontWeight: FontWeight.w800,
                         fontFeatures: UniversalType.figures,
@@ -2777,7 +3061,9 @@ class _AdminModeTile extends StatelessWidget {
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      description,
+                      onTap == null
+                          ? 'This mode is on hold and cannot be activated yet.'
+                          : description,
                       style: const TextStyle(
                         fontSize: 14,
                         color: UniversalColors.muted,
@@ -2808,8 +3094,6 @@ class _AdminCatalogScreen extends StatefulWidget {
 }
 
 class _AdminCatalogScreenState extends State<_AdminCatalogScreen> {
-  TimeOfDay? _time;
-
   @override
   Widget build(BuildContext context) {
     final vm = widget.viewModel;
@@ -2822,6 +3106,13 @@ class _AdminCatalogScreenState extends State<_AdminCatalogScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (mode == BusinessMode.retail) ...[
+            const Text(
+              'Assign a unique printed barcode to each physical SKU. Items with no variants scan straight into the basket. Items with variants ask for size/colour first.',
+              style: UniversalType.metadata,
+            ),
+            const SizedBox(height: 12),
+          ],
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -2936,9 +3227,8 @@ class _AdminCatalogScreenState extends State<_AdminCatalogScreen> {
                                 const SizedBox(width: 8),
                                 Text(
                                   formatMoney(item.priceMinor),
-                                  style: const TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w700,
+                                  style: UniversalType.price.copyWith(
+                                    color: UniversalColors.ink,
                                   ),
                                 ),
                                 IconButton(
@@ -2985,104 +3275,39 @@ class _AdminCatalogScreenState extends State<_AdminCatalogScreen> {
           ),
           if (mode == BusinessMode.services) ...[
             const SizedBox(height: 16),
-            _Panel(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Appointment times',
-                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Set the same booking times for all services and dates. Customers will only see the times you add.',
-                    style: TextStyle(
-                      fontSize: 14,
-                      height: 1.5,
-                      color: UniversalColors.muted,
+            const Text(
+              'Customers choose one service per category. For hair-length pricing, use Short, Medium and Long variants; each extra price is added to the original price. No appointment schedule is used.',
+              style: UniversalType.metadata,
+            ),
+            const SizedBox(height: 12),
+            SecondaryActionButton(
+              key: const Key('loadSalonDemoButton'),
+              label: 'Load salon demo catalog',
+              icon: Icons.content_cut,
+              onPressed: () async {
+                final confirmed = await showDialog<bool>(
+                  context: context,
+                  builder: (dialogContext) => AlertDialog(
+                    title: const Text('Replace Services catalog?'),
+                    content: Text(
+                      vm.isStaffWorkspace
+                          ? 'Replace the Services categories and entries with the demo catalog? Custom Services entries will be removed and the confirmed change will save automatically. Food & Beverage, Retail and the staff PIN are not changed.'
+                          : 'Replace the Services categories and entries in this setup draft with the demo catalog? Custom Services entries will be removed from the draft. Food & Beverage, Retail and the staff PIN are not changed.',
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  const Text(
-                    'Time (Malaysia)',
-                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
+                    actions: [
                       SecondaryActionButton(
-                        key: const Key('appointmentTimePicker'),
-                        label: _time == null
-                            ? 'Choose time'
-                            : UniversalKioskViewModel.timeLabel(
-                                _timeValue(_time!),
-                              ),
-                        icon: Icons.schedule_outlined,
-                        onPressed: () async {
-                          final selected = await showTimePicker(
-                            context: context,
-                            initialTime:
-                                _time ?? const TimeOfDay(hour: 10, minute: 0),
-                          );
-                          if (selected != null && mounted) {
-                            setState(() => _time = selected);
-                          }
-                        },
+                        label: 'Cancel',
+                        onPressed: () => Navigator.pop(dialogContext, false),
                       ),
-                      SecondaryActionButton(
-                        key: const Key('addAppointmentTimeButton'),
-                        label: 'Add time',
-                        icon: Icons.add,
-                        onPressed: _time == null
-                            ? null
-                            : () {
-                                final added = vm.addAppointmentTime(
-                                  _timeValue(_time!),
-                                );
-                                if (!added) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text(
-                                        'That appointment time is already in the list.',
-                                      ),
-                                    ),
-                                  );
-                                }
-                                setState(() => _time = null);
-                              },
+                      PrimaryActionButton(
+                        label: 'Load demo',
+                        onPressed: () => Navigator.pop(dialogContext, true),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
-                  if (vm.appointmentTimes.isEmpty)
-                    const Text(
-                      'No appointment times added.',
-                      style: TextStyle(
-                        fontSize: 14,
-                        color: UniversalColors.muted,
-                      ),
-                    )
-                  else
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        for (final time in vm.appointmentTimes)
-                          InputChip(
-                            label: Text(
-                              UniversalKioskViewModel.timeLabel(time),
-                            ),
-                            onDeleted: () => vm.removeAppointmentTime(time),
-                            deleteButtonTooltipMessage:
-                                'Remove ${UniversalKioskViewModel.timeLabel(time)}',
-                          ),
-                      ],
-                    ),
-                ],
-              ),
+                );
+                if (confirmed == true) vm.useSalonDemoCatalog();
+              },
             ),
           ],
           const SizedBox(height: 22),
@@ -3091,9 +3316,12 @@ class _AdminCatalogScreenState extends State<_AdminCatalogScreen> {
             spacing: 10,
             runSpacing: 10,
             children: [
-              SecondaryActionButton(label: 'Back', onPressed: vm.goBack),
+              SecondaryActionButton(
+                label: vm.isStaffWorkspace ? 'All settings' : 'Back',
+                onPressed: vm.goBack,
+              ),
               PrimaryActionButton(
-                label: 'Continue',
+                label: vm.isStaffWorkspace ? 'Done' : 'Continue',
                 onPressed: vm.continueAdminCatalog,
                 icon: null,
               ),
@@ -3103,9 +3331,6 @@ class _AdminCatalogScreenState extends State<_AdminCatalogScreen> {
       ),
     );
   }
-
-  String _timeValue(TimeOfDay time) =>
-      '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
 }
 
 Future<void> _confirmRemoveItem(
@@ -3115,13 +3340,14 @@ Future<void> _confirmRemoveItem(
 ) async {
   final remove = await showDialog<bool>(
     context: context,
+    barrierColor: UniversalColors.dialogBarrier,
     builder: (context) => AlertDialog(
       title: const Text('Remove catalog item?'),
       content: Text('Remove ${item.name} from this catalog?'),
       actions: [
-        TextButton(
+        SecondaryActionButton(
+          label: 'Cancel',
           onPressed: () => Navigator.pop(context, false),
-          child: const Text('Cancel'),
         ),
         TextButton(
           onPressed: () => Navigator.pop(context, true),
@@ -3142,11 +3368,13 @@ Future<void> _showCategoryEditor(
   final form = GlobalKey<FormState>();
   await showDialog<void>(
     context: context,
+    barrierColor: UniversalColors.dialogBarrier,
     builder: (context) => AlertDialog(
       title: Text(original == null ? 'Add category' : 'Rename category'),
       content: Form(
         key: form,
         child: TextFormField(
+          style: UniversalType.input,
           key: const Key('categoryNameField'),
           controller: controller,
           autofocus: true,
@@ -3169,11 +3397,13 @@ Future<void> _showCategoryEditor(
         ),
       ),
       actions: [
-        TextButton(
+        SecondaryActionButton(
+          label: 'Cancel',
           onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
         ),
-        ElevatedButton(
+        PrimaryActionButton(
+          icon: null,
+          label: 'Save',
           onPressed: () {
             if (!form.currentState!.validate()) return;
             if (original == null) {
@@ -3183,7 +3413,6 @@ Future<void> _showCategoryEditor(
             }
             Navigator.pop(context);
           },
-          child: const Text('Save'),
         ),
       ],
     ),
@@ -3197,6 +3426,7 @@ Future<void> _showCatalogEditor(
   UniversalProduct? item,
 }) => showDialog<void>(
   context: context,
+  barrierColor: UniversalColors.dialogBarrier,
   builder: (context) => _CatalogEditorDialog(viewModel: vm, item: item),
 );
 
@@ -3212,8 +3442,8 @@ class _CatalogEditorDialogState extends State<_CatalogEditorDialog> {
   final _form = GlobalKey<FormState>();
   late final TextEditingController _name;
   late final TextEditingController _description;
+  late final TextEditingController _barcode;
   late final TextEditingController _price;
-  late final TextEditingController _duration;
   late final TextEditingController _variants;
   late final TextEditingController _addOns;
   late String _category;
@@ -3224,10 +3454,10 @@ class _CatalogEditorDialogState extends State<_CatalogEditorDialog> {
     final item = widget.item;
     _name = TextEditingController(text: item?.name ?? '');
     _description = TextEditingController(text: item?.description ?? '');
+    _barcode = TextEditingController(text: item?.barcode ?? '');
     _price = TextEditingController(
       text: item == null ? '' : (item.priceMinor / 100).toStringAsFixed(2),
     );
-    _duration = TextEditingController(text: '${item?.durationMinutes ?? 30}');
     _variants = TextEditingController(text: _optionText(item?.variants ?? []));
     _addOns = TextEditingController(text: _optionText(item?.addOns ?? []));
     _category =
@@ -3249,8 +3479,8 @@ class _CatalogEditorDialogState extends State<_CatalogEditorDialog> {
     for (final controller in [
       _name,
       _description,
+      _barcode,
       _price,
-      _duration,
       _variants,
       _addOns,
     ]) {
@@ -3301,6 +3531,7 @@ class _CatalogEditorDialogState extends State<_CatalogEditorDialog> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 TextFormField(
+                  style: UniversalType.input,
                   controller: _name,
                   decoration: const InputDecoration(labelText: 'Name'),
                   validator: (value) => value == null || value.trim().isEmpty
@@ -3309,6 +3540,7 @@ class _CatalogEditorDialogState extends State<_CatalogEditorDialog> {
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
+                  style: UniversalType.input,
                   initialValue: _category,
                   isExpanded: true,
                   decoration: const InputDecoration(labelText: 'Category'),
@@ -3322,12 +3554,14 @@ class _CatalogEditorDialogState extends State<_CatalogEditorDialog> {
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
+                  style: UniversalType.input,
                   controller: _description,
                   decoration: const InputDecoration(labelText: 'Description'),
                   maxLines: 2,
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
+                  style: UniversalType.input,
                   controller: _price,
                   decoration: const InputDecoration(
                     labelText: 'Original price (RM)',
@@ -3339,26 +3573,42 @@ class _CatalogEditorDialogState extends State<_CatalogEditorDialog> {
                       ? 'Enter a valid price, e.g. 15.90.'
                       : null,
                 ),
-                if (services) ...[
-                  const SizedBox(height: 12),
-                  TextFormField(
-                    controller: _duration,
-                    decoration: const InputDecoration(
-                      labelText: 'Duration (minutes)',
-                    ),
-                    keyboardType: TextInputType.number,
-                    validator: (value) => (int.tryParse(value ?? '') ?? 0) <= 0
-                        ? 'Enter a duration above zero.'
-                        : null,
-                  ),
-                ],
                 const SizedBox(height: 12),
+                if (widget.viewModel.configuredMode == BusinessMode.retail) ...[
+                  TextFormField(
+                    key: const Key('catalogItemBarcodeField'),
+                    controller: _barcode,
+                    style: UniversalType.input,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    maxLength: RetailBarcode.maxLength + 1,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(
+                      labelText: 'Item barcode (optional)',
+                      helperText:
+                          'Use one code per physical SKU. Leave variants empty for direct scanning.',
+                      helperMaxLines: 3,
+                      counterText: '',
+                      prefixIcon: Icon(Icons.barcode_reader),
+                    ),
+                    validator: (value) => widget.viewModel.retailBarcodeError(
+                      value,
+                      excludingId: widget.item?.id,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 TextFormField(
+                  style: UniversalType.input,
                   controller: _variants,
-                  decoration: const InputDecoration(
-                    labelText: 'Variants',
+                  decoration: InputDecoration(
+                    labelText: services
+                        ? 'Hair length / service options'
+                        : 'Variants',
                     helperText: 'One per line: name | extra price in RM',
-                    hintText: 'Regular | 0.00\nLarge | 4.00',
+                    hintText: services
+                        ? 'Short | 0.00\nMedium | 10.00\nLong | 20.00'
+                        : 'Regular | 0.00\nLarge | 4.00',
                   ),
                   minLines: 2,
                   maxLines: 5,
@@ -3368,6 +3618,7 @@ class _CatalogEditorDialogState extends State<_CatalogEditorDialog> {
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
+                  style: UniversalType.input,
                   controller: _addOns,
                   decoration: const InputDecoration(
                     labelText: 'Optional add-ons',
@@ -3386,11 +3637,13 @@ class _CatalogEditorDialogState extends State<_CatalogEditorDialog> {
         ),
       ),
       actions: [
-        TextButton(
+        SecondaryActionButton(
+          label: 'Cancel',
           onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
         ),
-        ElevatedButton(
+        PrimaryActionButton(
+          icon: null,
+          label: 'Save',
           onPressed: () {
             if (!_form.currentState!.validate()) return;
             final item = widget.item;
@@ -3400,7 +3653,9 @@ class _CatalogEditorDialogState extends State<_CatalogEditorDialog> {
                 category: _category,
                 priceMinor: _money(_price.text)!,
                 description: _description.text,
-                durationMinutes: services ? int.parse(_duration.text) : null,
+                barcode: widget.viewModel.configuredMode == BusinessMode.retail
+                    ? _barcode.text.trim()
+                    : null,
                 variants: _options(_variants.text)!,
                 addOns: _options(_addOns.text)!,
               );
@@ -3411,7 +3666,10 @@ class _CatalogEditorDialogState extends State<_CatalogEditorDialog> {
                   category: _category,
                   priceMinor: _money(_price.text)!,
                   description: _description.text.trim(),
-                  durationMinutes: services ? int.parse(_duration.text) : null,
+                  barcode:
+                      widget.viewModel.configuredMode == BusinessMode.retail
+                      ? _barcode.text.trim()
+                      : null,
                   variants: _options(_variants.text)!,
                   addOns: _options(_addOns.text)!,
                 ),
@@ -3419,7 +3677,6 @@ class _CatalogEditorDialogState extends State<_CatalogEditorDialog> {
             }
             Navigator.pop(context);
           },
-          child: const Text('Save'),
         ),
       ],
     );
@@ -3436,17 +3693,32 @@ class _DisplayReceiptScreen extends StatefulWidget {
 }
 
 class _DisplayReceiptScreenState extends State<_DisplayReceiptScreen> {
+  final _chargesForm = GlobalKey<FormState>();
+  late final TextEditingController _taxRate;
+  late final TextEditingController _serviceRate;
   late bool _receiptEnabled;
   late bool _tableEntryEnabled;
   late final TextEditingController _welcomeHeading;
   late final TextEditingController _receiptHeader;
   late final TextEditingController _receiptFooter;
   late final TextEditingController _maxTableNumber;
+  StaffFormAutosave? _autoSave;
+  String? _displayError;
 
   @override
   void initState() {
     super.initState();
     _receiptEnabled = widget.viewModel.receiptEnabled;
+    _taxRate = TextEditingController(
+      text: KioskCheckoutCharges.rateLabel(
+        widget.viewModel.checkoutCharges.taxBasisPoints,
+      ),
+    );
+    _serviceRate = TextEditingController(
+      text: KioskCheckoutCharges.rateLabel(
+        widget.viewModel.checkoutCharges.serviceBasisPoints,
+      ),
+    );
     _tableEntryEnabled = widget.viewModel.tableEntryEnabled;
     _welcomeHeading = TextEditingController(
       text: widget.viewModel.welcomeHeading,
@@ -3460,14 +3732,55 @@ class _DisplayReceiptScreenState extends State<_DisplayReceiptScreen> {
     _maxTableNumber = TextEditingController(
       text: '${widget.viewModel.maxTableNumber}',
     );
+    if (widget.viewModel.isStaffWorkspace) {
+      _autoSave = StaffFormAutosave(widget.viewModel, _applyAutomatically);
+    }
+  }
+
+  bool _applyAutomatically() {
+    final chargesValid = _chargesForm.currentState?.validate() ?? false;
+    final maximum = int.tryParse(_maxTableNumber.text);
+    final tableValid =
+        !_tableEntryEnabled ||
+        (maximum != null && maximum >= 1 && maximum <= 999);
+    final textValid =
+        _welcomeHeading.text.trim().isNotEmpty &&
+        _receiptFooter.text.trim().isNotEmpty;
+    setState(
+      () => _displayError = !tableValid
+          ? 'Enter a highest table number from 1 to 999.'
+          : !textValid
+          ? 'Welcome heading and receipt footer cannot be empty.'
+          : null,
+    );
+    if (!chargesValid || !tableValid || !textValid) return false;
+    widget.viewModel.updateDisplaySettings(
+      checkoutCharges: KioskCheckoutCharges(
+        taxBasisPoints: KioskCheckoutCharges.parseRate(_taxRate.text)!,
+        serviceBasisPoints: KioskCheckoutCharges.parseRate(_serviceRate.text)!,
+      ),
+      receiptEnabled: _receiptEnabled,
+      welcomeHeading: _welcomeHeading.text,
+      receiptHeader: _receiptHeader.text,
+      receiptFooter: _receiptFooter.text,
+      tableEntryEnabled: _tableEntryEnabled,
+      maxTableNumber: maximum != null && maximum >= 1 && maximum <= 999
+          ? maximum
+          : widget.viewModel.maxTableNumber,
+      stayOnPage: true,
+    );
+    return !widget.viewModel.hasPendingFormEdits;
   }
 
   @override
   void dispose() {
+    _autoSave?.dispose();
     _welcomeHeading.dispose();
     _receiptHeader.dispose();
     _receiptFooter.dispose();
     _maxTableNumber.dispose();
+    _taxRate.dispose();
+    _serviceRate.dispose();
     super.dispose();
   }
 
@@ -3486,22 +3799,29 @@ class _DisplayReceiptScreenState extends State<_DisplayReceiptScreen> {
             color: UniversalColors.counterSurface,
             borderRadius: BorderRadius.circular(12),
           ),
-          child: const Row(
+          child: Row(
             children: [
-              Icon(Icons.point_of_sale_outlined, color: UniversalColors.orange),
-              SizedBox(width: 11),
+              const Icon(
+                Icons.payments_outlined,
+                color: UniversalColors.orange,
+              ),
+              const SizedBox(width: 11),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Pay at Counter',
-                      style: TextStyle(fontWeight: FontWeight.w900),
+                      widget.viewModel.configuredMode == BusinessMode.services
+                          ? 'Pay at Counter'
+                          : 'Payment methods',
+                      style: const TextStyle(fontWeight: FontWeight.w900),
                     ),
-                    SizedBox(height: 2),
+                    const SizedBox(height: 2),
                     Text(
-                      'Customers confirm at the kiosk and pay with a cashier.',
-                      style: TextStyle(
+                      widget.viewModel.configuredMode == BusinessMode.services
+                          ? 'Customers confirm at the kiosk and pay with a cashier.'
+                          : 'Card, QR and counter checkout are available as local simulations.',
+                      style: const TextStyle(
                         fontSize: 14,
                         color: UniversalColors.muted,
                       ),
@@ -3509,37 +3829,130 @@ class _DisplayReceiptScreenState extends State<_DisplayReceiptScreen> {
                   ],
                 ),
               ),
-              Icon(Icons.check_circle, color: UniversalColors.orange),
+              const Icon(Icons.check_circle, color: UniversalColors.orange),
             ],
           ),
         ),
         const SizedBox(height: 16),
+        if (widget.viewModel.isStaffWorkspace) ...[
+          const Text(
+            'Receipt logo & business',
+            style: UniversalType.sectionHeading,
+          ),
+          const SizedBox(height: 10),
+          Container(
+            key: const Key('receiptSettingsIdentity'),
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: UniversalColors.canvas,
+              border: Border.all(color: UniversalColors.line),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: Image.asset(
+                    kioskLogoAsset,
+                    width: 54,
+                    height: 54,
+                    fit: BoxFit.cover,
+                    semanticLabel: 'MYSZTECH receipt logo',
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.viewModel.businessName,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 16,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'Uses the MYSZTECH demo logo and saved business details.',
+                        style: UniversalType.metadata,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: SecondaryActionButton(
+              key: const Key('receiptSettingsPreviewButton'),
+              label: 'View sample receipt',
+              icon: Icons.receipt_long_outlined,
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (context) => KioskReceiptDialog(
+                  receipt: sampleReceipt(
+                    businessName: widget.viewModel.businessName,
+                    header: _receiptHeader.text,
+                    footer: _receiptFooter.text,
+                    charges: widget.viewModel.checkoutCharges,
+                  ),
+                  paperWidth: widget.viewModel.printerSettings.paperWidth,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 24),
+          const Text('Receipt display', style: UniversalType.sectionHeading),
+          const SizedBox(height: 6),
+        ],
         SwitchListTile.adaptive(
           contentPadding: EdgeInsets.zero,
           title: const Text(
-            'Show a receipt preview',
+            'Show receipt',
             style: TextStyle(fontWeight: FontWeight.w800),
           ),
           subtitle: const Text(
-            'Let customers see their order number after confirmation.',
+            'Let customers open their receipt after confirmation.',
           ),
           activeTrackColor: UniversalColors.orange,
           value: _receiptEnabled,
-          onChanged: (value) => setState(() => _receiptEnabled = value),
+          onChanged: (value) {
+            setState(() => _receiptEnabled = value);
+            _autoSave?.changed();
+          },
         ),
         const SizedBox(height: 12),
+        if (widget.viewModel.isStaffWorkspace) ...[
+          const Text('Customer display', style: UniversalType.sectionHeading),
+          const SizedBox(height: 10),
+        ],
         TextField(
+          style: UniversalType.input,
           controller: _welcomeHeading,
+          onChanged: (_) => _autoSave?.changed(),
           decoration: const InputDecoration(labelText: 'Welcome heading'),
         ),
         const SizedBox(height: 12),
+        if (widget.viewModel.isStaffWorkspace) ...[
+          const Text('Receipt content', style: UniversalType.sectionHeading),
+          const SizedBox(height: 10),
+        ],
         TextField(
+          style: UniversalType.input,
           controller: _receiptHeader,
+          onChanged: (_) => _autoSave?.changed(),
           decoration: const InputDecoration(labelText: 'Receipt header'),
         ),
         const SizedBox(height: 12),
         TextField(
+          style: UniversalType.input,
           controller: _receiptFooter,
+          onChanged: (_) => _autoSave?.changed(),
           decoration: const InputDecoration(labelText: 'Receipt footer'),
         ),
         if (widget.viewModel.configuredMode == BusinessMode.food) ...[
@@ -3549,11 +3962,16 @@ class _DisplayReceiptScreenState extends State<_DisplayReceiptScreen> {
             title: const Text('Ask dine-in customers for a table number'),
             value: _tableEntryEnabled,
             activeTrackColor: UniversalColors.orange,
-            onChanged: (value) => setState(() => _tableEntryEnabled = value),
+            onChanged: (value) {
+              setState(() => _tableEntryEnabled = value);
+              _autoSave?.changed();
+            },
           ),
           if (_tableEntryEnabled)
             TextField(
+              style: UniversalType.input,
               controller: _maxTableNumber,
+              onChanged: (_) => _autoSave?.changed(),
               keyboardType: TextInputType.number,
               inputFormatters: [FilteringTextInputFormatter.digitsOnly],
               decoration: const InputDecoration(
@@ -3562,42 +3980,128 @@ class _DisplayReceiptScreenState extends State<_DisplayReceiptScreen> {
             ),
         ],
         const SizedBox(height: 25),
-        Wrap(
-          alignment: WrapAlignment.end,
-          spacing: 10,
-          runSpacing: 10,
-          children: [
-            SecondaryActionButton(
-              label: 'Back',
-              icon: Icons.arrow_back,
-              onPressed: widget.viewModel.goBack,
-            ),
-            const SizedBox(width: 10),
-            PrimaryActionButton(
-              label: 'Continue',
-              onPressed: () => widget.viewModel.updateDisplaySettings(
-                receiptEnabled: _receiptEnabled,
-                welcomeHeading: _welcomeHeading.text,
-                receiptHeader: _receiptHeader.text,
-                receiptFooter: _receiptFooter.text,
-                tableEntryEnabled: _tableEntryEnabled,
-                maxTableNumber: int.tryParse(_maxTableNumber.text),
-              ),
-            ),
-          ],
+        const Text('Demo taxes & charges', style: UniversalType.sectionHeading),
+        const SizedBox(height: 8),
+        const Text(
+          'Optional demo rates, not official tax settings. Both apply independently to the item subtotal (including options and add-ons), rounded to the nearest sen. Use 0% to turn a charge off.',
+          style: UniversalType.metadata,
         ),
+        const SizedBox(height: 16),
+        Form(
+          key: _chargesForm,
+          onChanged: () => _autoSave?.changed(),
+          child: Column(
+            children: [
+              TextFormField(
+                key: const Key('demoTaxRateField'),
+                controller: _taxRate,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Demo tax rate',
+                  suffixText: '%',
+                ),
+                validator: (value) =>
+                    KioskCheckoutCharges.parseRate(value ?? '') == null
+                    ? 'Enter 0–100, with up to 2 decimal places.'
+                    : null,
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                key: const Key('demoServiceRateField'),
+                controller: _serviceRate,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Service charge rate',
+                  suffixText: '%',
+                ),
+                validator: (value) =>
+                    KioskCheckoutCharges.parseRate(value ?? '') == null
+                    ? 'Enter 0–100, with up to 2 decimal places.'
+                    : null,
+              ),
+            ],
+          ),
+        ),
+        if (_displayError != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Text(
+              _displayError!,
+              style: const TextStyle(color: UniversalColors.validation),
+            ),
+          ),
+        if (!widget.viewModel.isStaffWorkspace) ...[
+          const SizedBox(height: 25),
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              SecondaryActionButton(
+                label: 'Back',
+                icon: Icons.arrow_back,
+                onPressed: widget.viewModel.goBack,
+              ),
+              const SizedBox(width: 10),
+              PrimaryActionButton(
+                label: widget.viewModel.isStaffWorkspace
+                    ? 'Apply changes'
+                    : 'Continue',
+                onPressed: () {
+                  if (!_chargesForm.currentState!.validate()) return;
+                  widget.viewModel.updateDisplaySettings(
+                    checkoutCharges: KioskCheckoutCharges(
+                      taxBasisPoints: KioskCheckoutCharges.parseRate(
+                        _taxRate.text,
+                      )!,
+                      serviceBasisPoints: KioskCheckoutCharges.parseRate(
+                        _serviceRate.text,
+                      )!,
+                    ),
+                    receiptEnabled: _receiptEnabled,
+                    welcomeHeading: _welcomeHeading.text,
+                    receiptHeader: _receiptHeader.text,
+                    receiptFooter: _receiptFooter.text,
+                    tableEntryEnabled: _tableEntryEnabled,
+                    maxTableNumber: int.tryParse(_maxTableNumber.text),
+                  );
+                },
+              ),
+            ],
+          ),
+        ],
       ],
     ),
   );
 }
 
-class _ReviewActivateScreen extends StatelessWidget {
+class _ReviewActivateScreen extends StatefulWidget {
   const _ReviewActivateScreen({required this.viewModel});
 
   final UniversalKioskViewModel viewModel;
 
   @override
+  State<_ReviewActivateScreen> createState() => _ReviewActivateScreenState();
+}
+
+class _ReviewActivateScreenState extends State<_ReviewActivateScreen> {
+  final _pin = TextEditingController();
+  final _confirm = TextEditingController();
+
+  @override
+  void dispose() {
+    _pin.dispose();
+    _confirm.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final viewModel = widget.viewModel;
     final profile = viewModel.profile;
     return _AdminFrame(
       title: 'Review your setup',
@@ -3617,13 +4121,9 @@ class _ReviewActivateScreen extends StatelessWidget {
             value: viewModel.categoriesForMode(profile.mode).join(', '),
           ),
           if (profile.mode == BusinessMode.services)
-            _ReviewRow(
-              label: 'Appointment times',
-              value: viewModel.appointmentTimes.isEmpty
-                  ? 'No times added'
-                  : viewModel.appointmentTimes
-                        .map(UniversalKioskViewModel.timeLabel)
-                        .join(', '),
+            const _ReviewRow(
+              label: 'Service selections',
+              value: 'One per category · No appointment required',
             ),
           if (profile.mode == BusinessMode.food)
             _ReviewRow(
@@ -3632,7 +4132,12 @@ class _ReviewActivateScreen extends StatelessWidget {
                   ? '1–${profile.maxTableNumber}'
                   : 'Disabled',
             ),
-          _ReviewRow(label: 'Payment', value: 'Pay at Counter'),
+          _ReviewRow(
+            label: 'Payment',
+            value: profile.mode == BusinessMode.services
+                ? 'Pay at Counter'
+                : 'Debit / Credit Card, QR, Pay at Counter',
+          ),
           if (viewModel.settingsError != null)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
@@ -3642,9 +4147,51 @@ class _ReviewActivateScreen extends StatelessWidget {
               ),
             ),
           _ReviewRow(
-            label: 'Receipt preview',
+            label: 'Receipt',
             value: profile.receiptEnabled ? 'Enabled' : 'Disabled',
           ),
+          if (!viewModel.isActivated) ...[
+            const SizedBox(height: 24),
+            const Text(
+              'Create the staff PIN',
+              style: UniversalType.sectionHeading,
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Use six digits. Keep this PIN for protected Staff Settings.',
+              style: TextStyle(color: UniversalColors.muted),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              key: const Key('createStaffPinField'),
+              controller: _pin,
+              style: UniversalType.input,
+              obscureText: true,
+              enableSuggestions: false,
+              autocorrect: false,
+              keyboardType: TextInputType.number,
+              inputFormatters: [
+                FilteringTextInputFormatter.digitsOnly,
+                LengthLimitingTextInputFormatter(6),
+              ],
+              decoration: const InputDecoration(labelText: 'Create staff PIN'),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('confirmStaffPinField'),
+              controller: _confirm,
+              style: UniversalType.input,
+              obscureText: true,
+              enableSuggestions: false,
+              autocorrect: false,
+              keyboardType: TextInputType.number,
+              inputFormatters: [
+                FilteringTextInputFormatter.digitsOnly,
+                LengthLimitingTextInputFormatter(6),
+              ],
+              decoration: const InputDecoration(labelText: 'Confirm staff PIN'),
+            ),
+          ],
           const SizedBox(height: 26),
           Wrap(
             alignment: WrapAlignment.end,
@@ -3659,8 +4206,17 @@ class _ReviewActivateScreen extends StatelessWidget {
               const SizedBox(width: 10),
               PrimaryActionButton(
                 key: const Key('activateKioskButton'),
-                label: viewModel.isSaving ? 'Saving…' : 'Save & activate',
-                onPressed: viewModel.isSaving ? null : viewModel.activateKiosk,
+                label: viewModel.isSaving
+                    ? 'Saving…'
+                    : viewModel.isActivated
+                    ? 'Save changes'
+                    : 'Save & activate',
+                onPressed: viewModel.isSaving
+                    ? null
+                    : () => viewModel.activateKiosk(
+                        pin: _pin.text,
+                        confirmPin: _confirm.text,
+                      ),
               ),
             ],
           ),
@@ -3739,15 +4295,22 @@ class _AdminFrame extends StatelessWidget {
 }
 
 class _CenteredFlow extends StatelessWidget {
-  const _CenteredFlow({required this.child, this.maxWidth = 680});
+  const _CenteredFlow({
+    required this.child,
+    this.maxWidth = 680,
+    this.alignment = Alignment.topCenter,
+  });
 
   final Widget child;
   final double maxWidth;
+  final Alignment alignment;
 
   @override
   Widget build(BuildContext context) => Align(
-    alignment: Alignment.topCenter,
+    key: const Key('kioskFlowRegion'),
+    alignment: alignment,
     child: ConstrainedBox(
+      key: const Key('kioskFlowContent'),
       constraints: BoxConstraints(maxWidth: maxWidth),
       child: child,
     ),
@@ -3789,61 +4352,99 @@ class _Panel extends StatelessWidget {
 
 class _ChoiceCard extends StatelessWidget {
   const _ChoiceCard({
+    super.key,
+    required this.illustrationKey,
     required this.icon,
     required this.title,
     required this.detail,
+    required this.height,
     required this.onTap,
   });
 
+  final Key illustrationKey;
   final IconData icon;
   final String title;
   final String detail;
+  final double height;
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => Material(
-    color: UniversalColors.canvas,
-    borderRadius: BorderRadius.circular(12),
-    child: InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        padding: const EdgeInsets.all(18),
-        decoration: BoxDecoration(
-          border: Border.all(color: UniversalColors.line),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Row(
-          children: [
-            CircleAvatar(
-              backgroundColor: UniversalColors.orangeSoft,
-              child: Icon(icon, color: UniversalColors.orange),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontFeatures: UniversalType.figures,
-                    ),
+  Widget build(BuildContext context) => SizedBox(
+    height: height,
+    child: Material(
+      color: const Color(0xFFF4EAE0),
+      borderRadius: BorderRadius.circular(16),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: BoxDecoration(
+            border: Border.all(color: const Color(0xFFE7D9CC)),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: Container(
+                  key: illustrationKey,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final diameter = (constraints.biggest.shortestSide * .55)
+                          .clamp(56.0, 110.0);
+                      return Center(
+                        child: Container(
+                          width: diameter,
+                          height: diameter,
+                          decoration: const BoxDecoration(
+                            color: Colors.white,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            icon,
+                            size: diameter * .52,
+                            color: UniversalColors.orangeDark,
+                          ),
+                        ),
+                      );
+                    },
                   ),
-                  const SizedBox(height: 3),
-                  Text(
-                    detail,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      color: UniversalColors.muted,
-                    ),
-                  ),
-                ],
+                ),
               ),
-            ),
-            const Icon(Icons.arrow_forward, color: UniversalColors.orange),
-          ],
+              Container(
+                key: ValueKey('orderTypeDetails-$title'),
+                width: double.infinity,
+                color: Colors.white,
+                padding: const EdgeInsets.fromLTRB(10, 16, 10, 18),
+                child: Column(
+                  children: [
+                    Text(
+                      title,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: UniversalColors.ink,
+                        fontSize: 21,
+                        fontWeight: FontWeight.w800,
+                        height: 1.1,
+                        fontFeatures: UniversalType.figures,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      detail,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        height: 1.35,
+                        color: UniversalColors.muted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     ),
@@ -3857,6 +4458,7 @@ class _Progress extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SizedBox(
+    key: const Key('kioskProgress'),
     height: 8 + MediaQuery.textScalerOf(context).scale(24),
     child: SingleChildScrollView(
       scrollDirection: Axis.horizontal,
@@ -3944,6 +4546,59 @@ class _Breadcrumb extends StatelessWidget {
           ),
         ),
       ),
+    ],
+  );
+}
+
+class _RecoveryScreen extends StatelessWidget {
+  const _RecoveryScreen({required this.viewModel});
+  final UniversalKioskViewModel viewModel;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      _TopBar(viewModel: viewModel),
+      Expanded(
+        child: Padding(
+          padding: EdgeInsets.all(UniversalLayout.of(context).pageInset),
+          child: _CenteredFlow(
+            child: SingleChildScrollView(
+              child: _Panel(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(
+                      Icons.admin_panel_settings_outlined,
+                      size: 48,
+                      color: UniversalColors.orange,
+                    ),
+                    const SizedBox(height: 20),
+                    const SectionHeading(title: 'Staff recovery required'),
+                    const SizedBox(height: 16),
+                    Text(
+                      viewModel.settingsError ??
+                          'The saved setup could not be verified.',
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Ordering and staff PIN creation are locked. No saved data has been deleted. Ask an authorized operator to restore a valid setup and its staff credentials.',
+                      style: TextStyle(color: UniversalColors.muted),
+                    ),
+                    const SizedBox(height: 24),
+                    PrimaryActionButton(
+                      key: const Key('retrySetupLoadButton'),
+                      label: 'Retry loading',
+                      icon: Icons.refresh,
+                      onPressed: viewModel.initialize,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+      const _Footer(),
     ],
   );
 }

@@ -26,12 +26,22 @@ enum UniversalScreen {
   serviceCatalog,
   serviceBooking,
   success,
+  recovery,
   adminWelcome,
   adminBusinessInfo,
   adminBusinessMode,
   adminCatalog,
   adminDisplay,
   adminReview,
+  staffSettings,
+  staffPrinter,
+  staffConnection,
+  staffDevice,
+  staffCustomerDisplay,
+  staffOrderDisplay,
+  staffPermissions,
+  staffReceiptQueue,
+  staffSystemConfig,
 }
 
 enum OrderType { dineIn, takeaway }
@@ -50,6 +60,7 @@ class UniversalProduct {
     required this.mode,
     this.durationMinutes,
     this.imageAsset,
+    this.barcode,
     this.variants = const [],
     this.addOns = const [],
   });
@@ -62,8 +73,19 @@ class UniversalProduct {
   final BusinessMode mode;
   final int? durationMinutes;
   final String? imageAsset;
+  final String? barcode;
   final List<KioskOption> variants;
   final List<KioskOption> addOns;
+
+  bool get hasHairLengthPricing =>
+      variants.isNotEmpty &&
+      variants.every(
+        (option) => const {
+          'short',
+          'medium',
+          'long',
+        }.contains(option.name.trim().toLowerCase()),
+      );
 
   UniversalProduct copyWith({
     String? name,
@@ -71,6 +93,8 @@ class UniversalProduct {
     String? category,
     int? priceMinor,
     int? durationMinutes,
+    String? imageAsset,
+    String? barcode,
     List<KioskOption>? variants,
     List<KioskOption>? addOns,
   }) => UniversalProduct(
@@ -81,7 +105,8 @@ class UniversalProduct {
     priceMinor: priceMinor ?? this.priceMinor,
     mode: mode,
     durationMinutes: durationMinutes ?? this.durationMinutes,
-    imageAsset: imageAsset,
+    imageAsset: imageAsset ?? this.imageAsset,
+    barcode: barcode ?? this.barcode,
     variants: variants ?? this.variants,
     addOns: addOns ?? this.addOns,
   );
@@ -122,6 +147,7 @@ class CartLine {
   int get totalMinor => (product.priceMinor + extrasPerUnitMinor) * quantity;
 
   bool get isBooking => appointmentDate != null && appointmentTime != null;
+  bool get isService => product.mode == BusinessMode.services;
 
   String get details => [
     if (variant != null) variant!.name,

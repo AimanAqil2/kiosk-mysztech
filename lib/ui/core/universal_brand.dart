@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+const kioskLogoAsset = 'assets/images/kiosk-logo.jpeg';
+
 // Shared tokens from MYSZTECH_Kiosk_UI_Style_Guide.md.
 abstract final class UniversalColors {
   static const canvas = Color(0xFFFAF8F5);
@@ -41,6 +43,26 @@ abstract final class UniversalType {
     letterSpacing: -1.1,
     color: UniversalColors.ink,
   );
+  static const sectionHeading = TextStyle(
+    fontFamily: 'Inter',
+    fontSize: 19.6,
+    fontWeight: FontWeight.w700,
+    fontVariations: [FontVariation('wght', 740)],
+    height: 1.25,
+    color: UniversalColors.ink,
+  );
+  static const input = TextStyle(
+    fontFamily: 'Inter',
+    fontSize: 16,
+    fontWeight: FontWeight.w500,
+    fontVariations: [FontVariation('wght', 480)],
+    color: UniversalColors.ink,
+  );
+  static const metadata = TextStyle(
+    fontFamily: 'Inter',
+    fontSize: 12,
+    color: UniversalColors.muted,
+  );
   static const button = TextStyle(
     fontFamily: 'Inter',
     fontSize: 15.2,
@@ -80,11 +102,7 @@ abstract final class UniversalTheme {
       headlineLarge: UniversalType.heading.copyWith(fontSize: 48),
       headlineMedium: UniversalType.heading.copyWith(fontSize: 36),
       headlineSmall: UniversalType.heading.copyWith(fontSize: 32),
-      titleLarge: UniversalType.heading.copyWith(
-        fontSize: 19.6,
-        height: 1.25,
-        letterSpacing: -.3,
-      ),
+      titleLarge: UniversalType.sectionHeading,
       titleMedium: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
       bodyLarge: const TextStyle(
         fontSize: 16,
@@ -195,6 +213,7 @@ abstract final class UniversalTheme {
       thickness: 1,
     ),
     dialogTheme: DialogThemeData(
+      alignment: Alignment.bottomCenter,
       backgroundColor: Colors.white,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
     ),
@@ -252,7 +271,7 @@ class UniversalLayout {
   final double width;
   static const frameWidth = 1280.0;
   static const sidebarGap = 24.0;
-  static const customerSidebarWidth = 204.0;
+  static const customerSidebarWidth = 118.0;
   static const adminSidebarWidth = 236.0;
   bool get isDesktop => width > 1160;
   bool get isTablet => width > 630;
@@ -269,13 +288,51 @@ class UniversalLogo extends StatelessWidget {
   const UniversalLogo({super.key, this.compact = false});
   final bool compact;
   @override
-  Widget build(BuildContext context) => Image.asset(
-    'assets/images/mysztech-logo.png',
-    key: const Key('mysztechLogo'),
+  Widget build(BuildContext context) => SizedBox(
     width: compact ? 146 : 172,
-    height: compact ? 34 : 40,
-    fit: BoxFit.contain,
-    semanticLabel: 'MYSZTECH',
+    height: compact ? 42 : 48,
+    child: Row(
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Image.asset(
+            kioskLogoAsset,
+            key: const Key('mysztechLogo'),
+            width: compact ? 40 : 46,
+            height: compact ? 40 : 46,
+            fit: BoxFit.contain,
+            semanticLabel: 'MYSZTECH Kiosk',
+          ),
+        ),
+        const SizedBox(width: 8),
+        const Expanded(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'MYSZTECH',
+                textScaler: TextScaler.noScaling,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+              ),
+              Text(
+                'KIOSK',
+                textScaler: TextScaler.noScaling,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10,
+                  letterSpacing: 1.6,
+                  color: UniversalColors.muted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
   );
 }
 
@@ -287,12 +344,16 @@ class PrimaryActionButton extends StatelessWidget {
     this.icon = Icons.arrow_forward,
     this.expanded = false,
     this.hero = false,
+    this.kiosk = false,
+    this.iconAtEnd = false,
   });
   final String label;
   final VoidCallback? onPressed;
   final IconData? icon;
   final bool expanded;
   final bool hero;
+  final bool kiosk;
+  final bool iconAtEnd;
   @override
   Widget build(BuildContext context) {
     final child = _ActionButton(
@@ -301,6 +362,8 @@ class PrimaryActionButton extends StatelessWidget {
       icon: icon,
       primary: true,
       hero: hero,
+      kiosk: kiosk,
+      iconAtEnd: iconAtEnd,
     );
     return expanded ? SizedBox(width: double.infinity, child: child) : child;
   }
@@ -332,12 +395,16 @@ class _ActionButton extends StatefulWidget {
     required this.icon,
     required this.primary,
     this.hero = false,
+    this.kiosk = false,
+    this.iconAtEnd = false,
   });
   final String label;
   final VoidCallback? onPressed;
   final IconData? icon;
   final bool primary;
   final bool hero;
+  final bool kiosk;
+  final bool iconAtEnd;
   @override
   State<_ActionButton> createState() => _ActionButtonState();
 }
@@ -347,7 +414,19 @@ class _ActionButtonState extends State<_ActionButton> {
   @override
   Widget build(BuildContext context) {
     final style = UniversalTheme.buttonStyle(primary: widget.primary).copyWith(
-      minimumSize: WidgetStatePropertyAll(Size(49, widget.hero ? 54 : 49)),
+      minimumSize: WidgetStatePropertyAll(
+        Size(
+          49,
+          widget.kiosk
+              ? 60
+              : widget.hero
+              ? 54
+              : 49,
+        ),
+      ),
+      textStyle: widget.kiosk
+          ? WidgetStatePropertyAll(UniversalType.button.copyWith(fontSize: 18))
+          : UniversalTheme.buttonStyle(primary: widget.primary).textStyle,
       padding: WidgetStatePropertyAll(
         EdgeInsets.symmetric(horizontal: widget.hero ? 19 : 17, vertical: 10),
       ),
@@ -388,11 +467,15 @@ class _ActionButtonState extends State<_ActionButton> {
             mainAxisSize: MainAxisSize.min,
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              if (widget.icon != null) ...[
-                Icon(widget.icon, size: 18),
+              if (widget.icon != null && !widget.iconAtEnd) ...[
+                Icon(widget.icon, size: widget.kiosk ? 20 : 18),
                 const SizedBox(width: 10),
               ],
               Flexible(child: Text(widget.label, textAlign: TextAlign.center)),
+              if (widget.icon != null && widget.iconAtEnd) ...[
+                const SizedBox(width: 10),
+                Icon(widget.icon, size: widget.kiosk ? 20 : 18),
+              ],
             ],
           ),
         ),

@@ -5,9 +5,55 @@ import 'package:kiosk/app/kiosk_app.dart';
 import 'package:kiosk/data/repositories/universal_catalog_repository.dart';
 import 'package:kiosk/domain/models/universal_kiosk_models.dart';
 import 'package:kiosk/ui/core/universal_brand.dart';
-import 'package:kiosk/ui/features/universal_kiosk/universal_kiosk_view_model.dart';
+import 'package:kiosk/ui/core/universal_brand_previews.dart';
+
+import 'support/kiosk_harness.dart';
 
 void main() {
+  testWidgets(
+    'style preview uses the guide typography and interactive states',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(universalStylePreview());
+      final heading = tester
+          .widget<Text>(find.text('Customize your selection'))
+          .style!;
+      expect(heading.fontFamily, 'Inter');
+      expect(heading.fontSize, 19.6);
+      expect(heading.height, 1.25);
+      expect(
+        heading.fontVariations,
+        contains(const FontVariation('wght', 740)),
+      );
+      final input = tester.widget<TextField>(find.byType(TextField));
+      expect(input.style!.fontSize, 16);
+      expect(
+        input.style!.fontVariations,
+        contains(const FontVariation('wght', 480)),
+      );
+      expect(tester.widget<Text>(find.text('30 min')).style!.fontSize, 12);
+      await tester.tap(find.text('Large'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Large'))
+            .selected,
+        isTrue,
+      );
+      await tester.ensureVisible(find.byType(SwitchListTile));
+      await tester.tap(find.byType(SwitchListTile));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<PrimaryActionButton>(find.byType(PrimaryActionButton))
+            .onPressed,
+        isNull,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'selected and unselected option labels retain the font and readable colors',
     (tester) async {
@@ -139,19 +185,20 @@ void main() {
   );
 
   testWidgets(
-    'catalogue reflows on rotation and the documented grid breakpoints',
+    'food catalogue reflows on rotation and the documented grid breakpoints',
     (tester) async {
       final inter = FontLoader('Inter')
         ..addFont(rootBundle.load('assets/fonts/Inter-Variable.ttf'));
       await inter.load();
       tester.view.devicePixelRatio = 2;
       addTearDown(tester.view.reset);
-      final vm = UniversalKioskViewModel(
+      final vm = testViewModel(
         repository: const LocalUniversalCatalogRepository(),
       );
       addTearDown(vm.dispose);
-      await vm.startMode(BusinessMode.retail);
-      vm.updateSearch('T-Shirt');
+      await startTestMode(vm, BusinessMode.food);
+      await vm.chooseOrderType(OrderType.takeaway);
+      vm.updateSearch('Crispy Chicken Burger');
       for (final sample in [
         (size: const Size(900, 1200), columns: 2),
         (size: const Size(901, 600), columns: 3),
@@ -162,7 +209,7 @@ void main() {
         (size: const Size(320, 568), columns: 1),
       ]) {
         tester.view.physicalSize = sample.size * 2;
-        await tester.pumpWidget(KioskApp(viewModel: vm));
+        await tester.pumpWidget(KioskApp(viewModel: vm, showStartup: false));
         await tester.pumpAndSettle();
         final grid = tester.widget<SliverGrid>(
           find.byKey(const Key('productCatalogGrid')),
@@ -175,9 +222,9 @@ void main() {
           reason: '${sample.size}',
         );
         expect(delegate.crossAxisSpacing, 14);
-        expect(find.byKey(const Key('product-tee')), findsOneWidget);
-        expect(vm.searchQuery, 'T-Shirt');
-        expect(vm.activeMode, BusinessMode.retail);
+        expect(find.byKey(const Key('product-chicken-burger')), findsOneWidget);
+        expect(vm.searchQuery, 'Crispy Chicken Burger');
+        expect(vm.activeMode, BusinessMode.food);
         expect(tester.takeException(), isNull);
       }
     },
